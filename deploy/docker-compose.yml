@@ -55,6 +55,12 @@ services:
     restart: unless-stopped
     environment:
       PORT: 3000
+      # Every lender's site is served by this one container; it asks the API which
+      # lender a request's Host belongs to. Over the compose network, so the lookup
+      # never leaves the box (and keeps working if public DNS for the API is down).
+      API_INTERNAL_URL: http://api:4000/api
+      # "Talk to us" on the platform's own landing page; empty hides it.
+      PLATFORM_CONTACT_EMAIL: ${PLATFORM_CONTACT_EMAIL:-}
     depends_on:
       - api
     ports:

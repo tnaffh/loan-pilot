@@ -19,6 +19,7 @@ import { LoansService } from '../loans/loans.service';
 import { SettingsService } from '../settings/settings.service';
 import { StorageService } from '../documents/storage.service';
 import { decodeDataUrl } from '../documents/data-url';
+import { BORROWER_EMAIL_PROVIDER, emailOfBorrowerAccount } from '../common/borrower-identity';
 import { AgreementsService } from '../agreements/agreements.service';
 
 /** A handwriting image persisted to storage, ready to be recorded as a Document. */
@@ -266,18 +267,28 @@ export class ApplicationsService {
   }
 
   /**
-   * A borrower login's own applications: matched on the phone they signed in
-   * with and, once linked, their borrower's ID number (covers an application
+   * A borrower login's own applications: matched on the phone or email they
+   * signed in with and, once linked, their borrower's ID number (covers an application
    * made from a different number).
    */
   async findForBorrowerUser(tenantId: string, userId: string): Promise<BorrowerApplicationView[]> {
     const account = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { phone: true, borrower: { select: { idNumber: true } } },
+      select: {
+        phone: true,
+        borrower: { select: { idNumber: true } },
+        accounts: { where: { provider: BORROWER_EMAIL_PROVIDER } },
+      },
     });
     const matchers: Prisma.LoanApplicationWhereInput[] = [];
 
     if (account?.phone) matchers.push({ phoneKey: account.phone });
+
+    for (const entry of account?.accounts ?? []) {
+      matchers.push({
+        email: { equals: emailOfBorrowerAccount(entry.providerAccountId), mode: 'insensitive' },
+      });
+    }
 
     if (account?.borrower?.idNumber) matchers.push({ idNumber: account.borrower.idNumber });
 

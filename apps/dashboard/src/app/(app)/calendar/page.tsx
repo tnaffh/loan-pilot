@@ -11,6 +11,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { useCommand } from '@/components/command-provider';
 import { useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
+import { formatDate } from '@/lib/format';
 import type { LoanRow } from '@/lib/types';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -73,7 +74,15 @@ const CalendarPage = () => {
   }, [cursor]);
 
   const todayKey = dayKey(now.toISOString());
-  const selectedLoans = selected ? (dueByDay.get(selected) ?? []) : [];
+  const monthPrefix = `${cursor.year}-${String(cursor.month + 1).padStart(2, '0')}`;
+  // With no day picked the side panel lists the whole month, so it is never empty by default.
+  const panelLoans = selected
+    ? (dueByDay.get(selected) ?? [])
+    : [...dueByDay.entries()]
+        .filter(([key]) => key.startsWith(monthPrefix))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([, loans]) => loans);
+  const panelTotal = panelLoans.reduce((sum, loan) => sum + loan.balance, 0);
 
   const step = (delta: number) =>
     setCursor((current) => {
@@ -83,31 +92,46 @@ const CalendarPage = () => {
     });
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="Calendar" description="Upcoming loan due dates across the book" />
+    <div>
+      <PageHeader title="Calendar" description="When open loans fall due. Pick a day to see who." />
 
       {loading ? (
         <Skeleton className="h-96 w-full rounded-xl" />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
           <Card>
             <CardContent className="p-4">
               <div className="mb-4 flex items-center justify-between">
-                <h2 className="font-heading text-lg font-semibold">
+                <h2 className="text-base font-semibold">
                   {MONTHS[cursor.month]} {cursor.year}
                 </h2>
                 <div className="flex gap-1">
-                  <Button variant="outline" size="icon" className="size-8" onClick={() => step(-1)}>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    className="size-8"
+                    aria-label="Previous month"
+                    onClick={() => step(-1)}
+                  >
                     <ChevronLeft className="size-4" />
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setCursor({ year: now.getFullYear(), month: now.getMonth() })}
+                    onClick={() => {
+                      setCursor({ year: now.getFullYear(), month: now.getMonth() });
+                      setSelected(null);
+                    }}
                   >
                     Today
                   </Button>
-                  <Button variant="outline" size="icon" className="size-8" onClick={() => step(1)}>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    className="size-8"
+                    aria-label="Next month"
+                    onClick={() => step(1)}
+                  >
                     <ChevronRight className="size-4" />
                   </Button>
                 </div>
@@ -133,13 +157,14 @@ const CalendarPage = () => {
                       key={key}
                       type="button"
                       disabled={due.length === 0}
-                      onClick={() => setSelected(key)}
+                      onClick={() => setSelected(selected === key ? null : key)}
+                      aria-pressed={selected === key}
                       className={cn(
-                        'flex aspect-square flex-col items-center justify-center rounded-md border text-sm transition-colors',
+                        'flex h-14 flex-col items-center justify-center rounded-md border text-sm transition-colors sm:h-16',
                         due.length === 0
                           ? 'border-transparent text-muted-foreground'
                           : 'hover:border-ring',
-                        key === todayKey && 'ring-2 ring-ring/40',
+                        key === todayKey && 'font-semibold text-foreground ring-1 ring-ring/50',
                         selected === key && 'border-ring bg-accent',
                       )}
                     >
@@ -165,19 +190,35 @@ const CalendarPage = () => {
 
           <Card>
             <CardContent className="p-4">
-              <h3 className="mb-3 text-sm font-semibold">
-                {selected ? `Due ${selected}` : 'Select a day'}
-              </h3>
-              {selected && selectedLoans.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Nothing due this day.</p>
-              ) : null}
-              {!selected ? (
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <h3 className="text-sm font-semibold">
+                  {selected ? `Due ${formatDate(selected)}` : `Due in ${MONTHS[cursor.month]}`}
+                </h3>
+                {selected ? (
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                    onClick={() => setSelected(null)}
+                  >
+                    Show whole month
+                  </button>
+                ) : null}
+              </div>
+              {panelLoans.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  Days with loans due are highlighted. Click one to see what&apos;s due.
+                  {selected ? 'Nothing due this day.' : 'No open loans fall due this month.'}
                 </p>
-              ) : null}
+              ) : (
+                <p className="mb-3 text-xs text-muted-foreground">
+                  {panelLoans.length} {panelLoans.length === 1 ? 'loan' : 'loans'} ·{' '}
+                  <span className="font-medium text-foreground tabular-nums">
+                    {formatNad(panelTotal)}
+                  </span>{' '}
+                  outstanding
+                </p>
+              )}
               <ul className="space-y-2">
-                {selectedLoans.map((loan) => (
+                {panelLoans.map((loan) => (
                   <li key={loan.id}>
                     <button
                       type="button"
@@ -189,7 +230,8 @@ const CalendarPage = () => {
                           {loan.borrower.firstName} {loan.borrower.lastName}
                         </span>
                         <span className="block text-xs text-muted-foreground tabular-nums">
-                          {formatNad(loan.balance)} due
+                          {formatNad(loan.balance)}
+                          {selected ? '' : ` · ${formatDate(loan.nextDueAt)}`}
                         </span>
                       </span>
                       <StatusBadge value={loan.status} />

@@ -1,337 +1,141 @@
-# LoanPilot — Implementation Status & Handoff
+# LoanPilot — Implementation status
 
-_Last updated: 12 June 2026 (Phases 2–3 complete). Use this as the working brief when continuing in Claude Code or another Cursor window._
+_Last updated: 30 November 2026._
 
----
+What is built, where it lives and what is still open. For why things are shaped the way they
+are, see [`adr/`](adr/README.md); for the product and regulatory background,
+[`CONTEXT.md`](CONTEXT.md); for hosts, containers and configuration,
+[`INFRASTRUCTURE.md`](INFRASTRUCTURE.md); for the data model, [`DATABASE.md`](DATABASE.md).
 
-## What has been built
+## The shape
 
-### Monorepo root (`~/Code/loan-pilot`)
-
-- **Turborepo + pnpm workspaces** — `turbo.json`, `pnpm-workspace.yaml`, `.nvmrc` (Node 22), `.npmrc`, `.prettierrc`, `.editorconfig`
-- **Docker Compose** — Postgres 16 on **host port 5544** (to avoid clashing with other local instances), container name `loanpilot-postgres`, credentials `loanpilot / loanpilot`
-- **`design/`** — copy of the Claude design prototypes (reference only, not consumed by code)
-
-### `packages/domain` — `@loan-pilot/domain`
-
-Shared by all apps. Built with `tsc`, tested with Jest (19 tests, all passing).
-
-| Module | Contents |
-|---|---|
-| `enums.ts` | String TypeScript `enum`s: `LoanType`, `LoanStatus`, `ApplicationStatus`, `AffordabilityResult`, `RepaymentStatus`, `InvoiceStatus`, `EmploymentType`, `PlanId`, `TenantStatus`, `UserRole` |
-| `money.ts` | `toCents`, `fromCents`, `formatNad`, `splitInstalments` — all monetary values are **integer N$ cents** |
-| `loan-math.ts` | `quote({ principalCents, termMonths, type, interestRate?, monthlyRate?, fees? })` → `LoanQuote` (total, instalment, schedule); NAMFISA caps enforced (≤30% finance charge, ≤5-month term). `assessArrears()` derives default interest |
-| `interest-methods.ts` | The other calculation methods: `renewalPosition()` (monthly renewal), `quoteAmortised()` + `amortisedUnearnedInterest()` (term loan), and `priceLoan()` which prices a loan under any method. See "Calculation methods" in `CONTEXT.md` |
-| `affordability.ts` | `assessAffordability({income, obligations, instalment})` → pass/review/fail using ≥50% take-home rule |
-| `schemas.ts` | Zod schemas: `createApplicationSchema`, `loginSchema` — used by both Next.js forms and NestJS pipes |
-| `auth.ts` | `SessionUser` interface, `isPlatform`, `isLender`, `isBorrower` helpers |
-
-### `apps/api` — `@loan-pilot/api` (NestJS 11, port 4000)
-
-**Runs at** `http://localhost:4000/api`
-
-All modules generated via the official **Nest CLI**. Fully typechecked, built, 2 unit tests passing.
-
-| Module | Endpoints |
-|---|---|
-| `HealthModule` | `GET /api/health` — DB connectivity check |
-| `ApplicationsModule` | `POST /api/applications` (public, x-tenant header) — submit application; `GET /api/applications` (JWT, lender roles) — tenant-scoped list; `PATCH /api/applications/:id/status` (JWT, lender roles) — approve/decline; approve upserts the borrower (on `tenantId+idNumber`) and disburses the quoted loan in one transaction, returns `{ application, loanId }` |
-| `BorrowersModule` | `GET/POST /api/borrowers`, `GET/PATCH /api/borrowers/:id` — tenant-scoped, lender roles; duplicate ID number → 409; `GET /api/borrowers/:id/statement-letter` — signed + stamped statement-of-account PDF (open loans only, settled history as a count) |
-| `DocumentsModule` | `GET /api/documents/:id/download` (JWT) — streams a stored file under its real name via `Content-Disposition` (storage keys are opaque UUIDs); agreements need `agreements:read`, other borrower files `borrowers:read`. Staff routes on an application's documents: `GET /applications/:id/documents/profile`, `POST …/documents/attach` (profile files become application rows sharing the stored file; approval skips them when relinking so the profile never lists a file twice), `PATCH`/`DELETE …/documents/:documentId` (re-label / remove supporting documents only). Apply forms take up to `MAX_FILES_PER_DOCUMENT_SLOT` files per slot, kept as separate documents (never merged, so each file's metadata still reaches the AI checks) |
-| `AgreementsModule` | `GET/POST /api/loans/:id/agreement` (+ `/email`, `/upload`) and the `collateral-agreement` twins. PDFs embed the borrower's signature + initials, the principal officer's signature + initials (initials strip on every page except the signing page) and the company stamp — drawn from the lender identity by default, or a custom uploaded image. `AgreementsService.refreshForLoan` regenerates existing agreements after a loan edit that changes a printed field and emails the borrower the updated copy |
-| `AiModule` | AI document review. `GET/POST /api/applications/:id/ai-reviews` and `/api/borrowers/:id/ai-reviews` — a POST (needs `ai:review`) starts a review in the background, never automatically (each is billed); the client polls the GET. Reads the ID/payslip/statements plus PDF metadata (`document-forensics.ts`) and returns a scored report: checklist, red flags, conditions, recommendation. Affordability is computed by the domain (`buildAiReviewReport` → `assessAffordability`) from the income/debts the AI extracted, and caps the AI's recommendation. Providers sit behind `AiProviderClient` (Claude implemented; OpenAI/Gemini/DeepSeek listed as coming soon). `GET/PATCH /api/settings/ai`, `PUT/DELETE /api/settings/ai/providers/:provider`, `POST …/test` — keys AES-GCM encrypted (`SecretBox`, `SECRETS_KEY`), never returned. `GET …/ai-review-documents` lists the documents a review may use (application files ticked, the applicant's profile files offered unticked); the start POST takes `{ documentIds?, notes? }`, stored on the review — notes reach the AI as trusted staff context |
-| `SettingsModule` | `GET/PATCH /api/settings/lender-identity` (incl. `website`, `principalOfficerName`); `POST/DELETE /api/settings/officer-signature`, `/officer-initials` (PNG data-URLs) and `/stamp` (image upload) |
-| `LoansModule` | `POST /api/loans/quote` (preview, no write); `POST /api/loans` (disburse to existing borrower); `GET /api/loans`, `GET /api/loans/:id` (lender roles + borrower, borrower sees only own); `POST /api/loans/:id/repayments` — transactional: marks next instalment paid, updates balance/status/nextDueAt/daysLate, settles at zero; `GET /api/loans/:id/statement` — NAMFISA statement with running balance + penalty accrual |
-| `StatsModule` | `GET /api/stats/overview` — role-branched KPIs (`kind: lender \| platform \| borrower`), all money in cents |
-| `AuthModule` | `POST /api/auth/login` → `{ accessToken, user: SessionUser }`; `GET /api/auth/me` (requires Bearer JWT) |
-| `TenantsModule` | `TenantsService.resolveForPublicRequest(slug?)` — internal tenant resolution; `GET /api/tenants/me` (JWT) → `TenantBranding` (slug/name/short/accent/plan) or `null` for platform users, used for white-label dashboard theming |
-
-New shared helper: `src/common/tenant.ts` `requireTenantId(user)` — throws 403 for platform users on tenant-bound routes.
-
-**Prisma schema** is complete: `Tenant`, `User`, `Borrower`, `Loan`, `RepaymentScheduleItem`, `LoanApplication`, `ApplicationReference`, `Document`, `Invoice`. First migration (`20260612092800_init`) is applied.
-
-**Seed** (`prisma/seed.ts`) — run with `pnpm db:seed`:
-- 3 tenants: RFS (Growth), Kalahari Cash (Pro), Namib Microloans (Starter/Trial)
-- Users: `ops@loanpilot.na` (platform), `admin@raccoons.na` (lender_admin), `helena@email.na` (borrower, linked to borrower record)
-- Password for all seed users: **`password123`**
-- 4 borrowers, 4 loans (active, arrears, settled, collateral), 3 applications
-
-**Auth** — JWT (7-day expiry), `JwtAuthGuard`, `RolesGuard`, `@CurrentUser()` decorator, `@Roles(...)` decorator.
-
-**Multi-tenancy** — tenant resolved from `x-tenant` header (public site) or from the authenticated user (authenticated routes, Phase 3+).
-
-### `apps/web` — `@loan-pilot/web` (Next.js 16, port 3000)
-
-Public marketing + apply site for Raccoons Financial Services.
-
-| Route | Page |
-|---|---|
-| `/` | Home: hero, payday calculator (live domain math), loan products, how it works, CTA |
-| `/loans` | Loan product detail cards |
-| `/about` | Company values, vision |
-| `/contact` | Contact channels + CTA |
-| `/apply` | 4-step apply form wired to the API |
-
-- Fonts: **Spectral** (headings) + **IBM Plex Sans** (body) + **IBM Plex Mono** (mono)
-- Brand primary: Raccoons navy `oklch(0.38 0.11 268)` — single accent on shadcn/ui defaults
-- shadcn/ui **Base Vega** style (Vega preset, `@base-ui/react ^1.5.0`)
-- All 6 pages build static, typecheck clean, lint clean
-- The 4-step apply form was **browser-tested end-to-end** and submits successfully
-
-### `apps/dashboard` — `@loan-pilot/dashboard` (Next.js 16, port 3001)
-
-Authenticated management dashboard — shell **and lender operations pages** are built,
-**restyled to match the `design/` prototypes** (15 June 2026).
-
-**White-label theming.** `src/lib/tenant-theme.tsx` fetches `GET /api/tenants/me` and sets
-`--brand` (+ a `data-tenant` attribute) on `<html>`; shades derive via CSS `color-mix()` in
-`globals.css`. A pre-paint script in `src/app/layout.tsx` applies the persisted accent before
-hydration to avoid a colour flash. Lender/borrower users get their tenant accent (Raccoons
-navy) with a **dark accent sidebar** (`html[data-tenant]` block) and Spectral serif headings;
-platform users get the LoanPilot indigo theme with a **white sidebar**. Design tokens
-(`--ok/--warn/--bad` + `-soft` variants, `--brand-soft/-deep`) and matching utilities
-(`bg-ok-soft`, `bg-brand-soft text-brand-deep`, …) live in `globals.css`.
-
-**Shell.** shadcn `sidebar` (`src/components/app-sidebar.tsx`: brand row, tenant workspace
-card, grouped nav with a pending-applications badge, user footer) + `src/components/app-topbar.tsx`
-(blurred sticky bar, serif page title, search, bell, logout). Borrower role uses a topbar-only
-`src/components/borrower/portal-shell.tsx` instead (no sidebar). The shell branches in
-`src/app/(app)/layout.tsx`.
-
-**Shared UI.** `stat-card.tsx` (KPI card w/ icon chip), `status-badge.tsx` (dot pill),
-`type-chip.tsx`, `filter-segments.tsx`, `initials-avatar.tsx`, `kv.tsx`. Added shadcn
-components: `sidebar avatar tabs progress separator tooltip` (+ generated `sheet`,
-`hooks/use-mobile`). The borrower home (`src/components/borrower/home.tsx`) has a gradient
-hero balance card, quick actions, and Overview/Schedule tabs.
-
-| File | What it does |
-|---|---|
-| `src/app/layout.tsx` | Root layout: IBM Plex + Spectral fonts, wraps `AuthProvider`, `Toaster` |
-| `src/app/login/page.tsx` | Login form (react-hook-form + `loginSchema`), redirects to `/` on success |
-| `src/app/(app)/layout.tsx` | Auth guard (redirects to `/login` if unauthenticated), role-aware sidebar + topbar |
-| `src/app/(app)/page.tsx` | Overview: role-aware KPI cards (lender: active loans, book value, pending applications, arrears; platform & borrower variants) from `/stats/overview` |
-| `src/app/(app)/applications/page.tsx` | Applications table with affordability/status badges; approve/decline confirm dialogs (approve disburses the loan) |
-| `src/app/(app)/borrowers/page.tsx` | Borrowers table + "New borrower" dialog form (`createBorrowerSchema`) |
-| `src/app/(app)/borrowers/[id]/page.tsx` | Borrower profile: personal details, loan history, active-loan schedule |
-| `src/app/(app)/loans/page.tsx` | Loan book table (also serves borrower role — API scopes it) |
-| `src/app/(app)/loans/[id]/page.tsx` | Loan detail: stat cards, schedule grid, capture-repayment dialog (lender only) |
-| `src/lib/auth-context.tsx` | `AuthProvider` + `useAuth()` — token stored in `localStorage`, auto-validated on mount |
-| `src/lib/api.ts` | `apiFetch` helper, `login()`, `fetchMe()` |
-| `src/lib/use-api.ts` | `useApi<T>(path)` — token-aware fetch hook with `refresh()` |
-| `src/lib/types.ts` | Response interfaces for authenticated endpoints (all money in cents) |
-| `src/lib/format.ts` | `formatDate()` |
-| `src/lib/nav.ts` | `navForRole(role)` — returns the correct nav items for platform / lender / borrower |
-| `src/components/status-badge.tsx` | `<StatusBadge value>` — tone-mapped badge for loan/application/affordability/repayment statuses |
-| `src/components/page-header.tsx` | Page title + action slot |
-
-**Sidebar nav items by role:**
-- Platform: Overview, Tenants, Billing
-- Lender (admin/staff): Overview, Applications, Borrowers, Loans
-- Borrower: Overview, My loans, Statements
-
-shadcn/ui components now also include `table`, `badge`, `dialog`, `skeleton`.
-
----
-
-## What is NOT yet built
-
-> Phases 2 and 3 (dashboard overview + lender operations) were completed on
-> 12 June 2026: Borrowers/Loans/Stats API modules, application approve/decline
-> with transactional loan disbursement, and all lender dashboard pages. All
-> verified end-to-end against the seed data (approve → borrower upsert + loan
-> with correct quote math; repayments through to settlement; statements
-> reconcile; role scoping incl. borrower-only loan visibility; 401/403/409
-> cases). Note: `GET /api/applications` is now JWT-guarded (lender roles) —
-> the public route is only `POST /api/applications`.
-
-### Phase 4 — Platform admin
-
-**API**
-```bash
-nest g module platform --no-spec
 ```
-- `GET /api/platform/tenants` — platform role only
-- `PATCH /api/platform/tenants/:id` — update status/plan
-- `GET /api/platform/invoices`
-- `GET /api/platform/stats` — MRR, total book, total borrowers, active tenants
+packages/domain      framework-free rules, enums, money maths, Zod schemas (only dep: zod)
+apps/api             NestJS 11 + Prisma 6 + Passport JWT, prefix /api, port 4000
+apps/web             Next.js 16: every lender's public site + the platform page, port 3000
+apps/dashboard       Next.js 16: staff console, platform console, client portal, port 3001
+apps/mobile          Expo SDK 57 borrower app (Raccoons Finance)
+deploy/              production compose stack, nginx snippets, backup script, runbook
+docs/                this file, CONTEXT, INFRASTRUCTURE, DATABASE, adr/
+```
 
-**Dashboard pages** (platform role only)
-- `/tenants` — tenant table with plan badge, status, book, joined date
-- `/billing` — invoice list per tenant
+Apps depend on the domain; the domain depends on nothing internal.
 
-### Phase 5 — Borrower portal
+## `packages/domain`
 
-Dashboard pages (borrower role):
-- `/loans` — borrower's active/settled loans
-- `/loans/[id]` — loan detail with repayment schedule
-- `/statements` — downloadable/viewable statement per loan
-- Apply top-up: link through to `apps/web`
+| Module | Holds |
+| --- | --- |
+| `enums.ts` | String enums mirroring the Prisma enums |
+| `money.ts` | `toCents`, `fromCents`, `formatNad`, `splitInstalments` |
+| `loan-math.ts`, `interest-methods.ts`, `pricing.ts` | `quote()` with NAMFISA caps, the three calculation methods (payday, monthly renewal, term loan), fee gross-up, `quoteWithPricing` for the public calculators |
+| `affordability.ts` | `assessAffordability()`: borrower keeps at least 50% of take-home pay |
+| `schemas.ts` | Every request schema, shared by forms and the API |
+| `application-steps.ts` | The five application steps and document slots, shared by web and mobile |
+| `identity.ts` | Namibian ID parsing, phone keys, age checks |
+| `permissions.ts`, `auth.ts` | Permission catalogue, system roles, `SessionUser`, `can()` |
+| `site.ts` | Tenant sites: host classification, slugs and reserved labels, landing-page templates and who may use them, site content, tenant enrolment schemas |
+| `reports.ts` | NAMFISA quarterly return and monthly report derivations |
+| `ai-review.ts` | AI document review report shape and the rules that cap its recommendation |
+| `terms.ts`, `collateral-terms.ts`, `activity.ts`, `dates.ts` | Agreement terms, activity timeline, date helpers |
 
-### Phase 6 — Mobile (Expo React Native) — in progress
+## `apps/api`
 
-`apps/mobile` (`@loan-pilot/mobile`) is the Raccoons Finance borrower app. It was scaffolded with `create-expo-app` (SDK 57, React Native 0.86, `src/app` expo-router layout, React Compiler on) and reuses `@loan-pilot/domain`.
+| Module | What it does |
+| --- | --- |
+| `auth` | Password sign-in, staff invitations, password reset; **client sign-in by one-time code (SMS or email)**; **Google sign-in for staff and clients** with signed state; live per-request session (role, permissions, disabled users and suspended tenants take effect immediately) |
+| `sites` | `GET /public/site?host=` (which lender a host belongs to), `GET /public/sites/:slug` (+ `/logo`), `GET /public/sign-in-methods`; `GET/PATCH /settings/site` (a lender's template and wording); dynamic CORS for tenant hosts |
+| `platform` | Platform operators only: list lenders with their book, **enrol a lender**, edit plan/status/custom domain, re-send the administrator's invitation |
+| `tenants` | Tenant resolution for public requests (`x-tenant`), branding for the signed-in user |
+| `applications`, `documents` | Public and staff-captured applications, document upload, approval (creates the borrower and the loan), a client's own applications |
+| `borrowers` | Borrower records, addresses, bank accounts, merge, statement letters |
+| `loans`, `payments` | Quote, disburse, repayments, settle, waive, write off, cancel, change calculation method, monthly renewals (daily cron), statements |
+| `agreements` | Loan and collateral agreement PDFs with signatures, initials and stamp; emailed copies |
+| `expenses`, `income`, `investments` | The lender's own books: costs, drawings, other income, capital |
+| `stats` | Overview figures per role; `series` (monthly cash flow, status mix); `portfolio` (arrears ageing, instalments due per week) |
+| `reports` | NAMFISA quarterly return and monthly report |
+| `settings` | Fees and levies, rate plans, lender identity, logo, signing and stamp |
+| `ai` | Click-to-run AI document review; per-lender provider keys, encrypted |
+| `users`, `roles`, `audit`, `mail`, `sms`, `health` | Staff management, custom roles, change log, Resend email, SMS (log transport only), health check |
 
-Built:
-- **Styling:** Uniwind (Tailwind v4 for React Native).
-  - `src/global.css` carries the website's tokens under the same names (`bg-primary`, `text-muted-foreground`…), plus a branded dark palette as `@variant dark`.
-  - Fonts: Spectral / IBM Plex via `@expo-google-fonts`.
-- **Screens:**
-  - Welcome
-  - Loan calculator: `quoteWithPricing` against the live `/applications/pricing`.
-  - 5-step application.
-    - Shared `APPLICATION_STEPS` / `APPLICATION_STEP_FIELDS` / `APPLICATION_DOCUMENT_SLOTS` with the web form.
-    - Camera / photo / PDF documents.
-    - Full-screen signature and initials pad.
-    - Autosaved device draft.
-    - Upload progress.
-  - Result screen.
-  - SMS-code sign-in.
-  - Home: balance card and latest application.
-  - My loans, loan detail with repayment timeline, statement, Profile (appearance switch and contact links).
-- **Auth routing:** `Stack.Protected` guards in the root layout; no screen redirects by hand.
+## `apps/web`
 
-**Borrower SMS sign-in (API):**
-- `POST /api/auth/otp/request { phone }`
-  - Always 204, so it can't be used to probe which numbers are customers.
-  - Codes go only to a number on a `Borrower` or `LoanApplication` (matched on the new `phoneKey` E.164 column).
-  - 60 s resend cooldown and 5 per hour per number; per-IP throttle on both routes.
-- `POST /api/auth/otp/verify { phone, code }`
-  - 5 attempts per code, single use.
-  - Finds or creates a borrower `User` keyed by tenant + phone and links it to the borrower once one exists.
-- Approving an application also links an existing phone-only login, so the loan appears without signing in again.
-- `GET /api/applications/mine` lists a borrower's own applications.
-- SMS sending goes through `SmsService` (`SMS_PROVIDER`). Only a log transport exists, so codes appear in the API log. **Pick and wire a vendor before launch.**
+One deployment serves every lender, chosen by the request host
+([ADR 0005](adr/0005-tenant-sites-by-host.md)).
 
-Run it:
-- `pnpm --filter @loan-pilot/mobile dev`, then press `i` for the iOS simulator. On a phone, use Expo Go on the same Wi-Fi.
-- In development the app reaches the API on the Metro host at `:4000`; override with `EXPO_PUBLIC_API_URL`.
+- `next.config.ts` rewrites every request to `src/app/sites/[host]/…`; server components ask
+  the API which lender the host belongs to (60-second cache) and render that lender's
+  template. Metadata, icons, Open Graph image, `robots.txt`, `sitemap.xml` and the web
+  manifest are all per lender.
+- **Templates** ([ADR 0006](adr/0006-landing-page-templates.md)): `trust`, `fintech` and
+  `bold` (`src/components/templates/`) are open to every lender; `rfs`
+  (`src/components/rfs/`) is the bespoke multi-page Raccoons site and is exclusive to
+  Raccoons. All show a live loan calculator priced against the lender's own rates.
+- **Platform page** (`src/components/platform/landing.tsx`) on the platform root domain.
+- **Apply form** (`src/components/site/apply-form.tsx`), on `/apply` for every lender: five
+  numbered steps; each step change scrolls to the top of the form and focuses its heading; a
+  blocked Continue focuses the first invalid field; date of birth is three fields (day,
+  month, year) and is filled in from a Namibian ID number; required documents are checked on
+  the step they belong to; a review summary before signing.
+- A suspended lender's host shows a plain "unavailable" page; an unknown host is a 404.
 
-Gotchas:
-- React Native needs the exact React its renderer was built for (19.2.3), while web/dashboard use 19.2.4. The root pins 19.2.4 and `apps/mobile/metro.config.js` resolves `react` from the app's own copy.
-- react-hook-form's `formState` / `fieldState` getters go stale under the React Compiler, so the application-form modules start with `'use no memo'`.
+## `apps/dashboard`
 
-Still to do:
-- A real SMS vendor.
-- Push reminders before due dates.
-- EAS build profiles and store listings.
-- Borrower access to agreement PDFs (`/documents/:id/download` is staff-only).
+One app, three experiences, chosen by role.
 
-### Phase 7 — Hardening
+- **Sign-in** (`/login`): lender-branded when reached with `?tenant=<slug>`
+  ([ADR 0007](adr/0007-one-portal-host.md)), with "I'm a client" (emailed or texted code,
+  Google) and "I work here" (password, Google). Invitation, forgot and reset pages share the
+  same shell.
+- **Lender console**: Overview (four headline figures, cash flow, cash position, arrears
+  ageing, instalments coming in, loans by status, worklists, a getting-started checklist for
+  a new lender — [ADR 0011](adr/0011-dashboard-charts.md)), Loans and loan detail,
+  Applications (board and table, review sheet, AI review), Borrowers and borrower detail,
+  Calendar, Finance, Reports, Users, Roles, Settings (Business details, Website, Levies &
+  fees, Rate plans, Signing & stamp, AI review). Capabilities are gated by granular
+  permissions.
+- **Platform console** (platform operators): Overview across lenders, **Lenders** (enrol,
+  edit, suspend, custom domain, re-send invitation), Operators.
+- **Client portal** (role `borrower`): one page with the client's loans, what is owed and
+  when, repayment schedule, statement of account, applications in progress and the lender's
+  contact details. Clients are kept off staff routes.
 
-- GitHub Actions CI: `.github/workflows/ci.yml` — `pnpm install`, `turbo typecheck lint test build`
-- Dockerfiles for API and web/dashboard (multi-stage)
-- Nest e2e tests that spin up a test database
-- `prisma migrate deploy` vs `migrate dev` documentation
+## `apps/mobile`
 
----
+Expo borrower app for Raccoons: calculator, five-step application with camera documents and
+signature, SMS-code sign-in, loans, statement, profile. See `apps/mobile/AGENTS.md`. It names
+no tenant and so uses `DEFAULT_TENANT_SLUG`; SMS sign-in needs an SMS vendor (below).
 
-## How to run locally
+## Running it
 
 ```bash
-# 1. Start Postgres
-cd ~/Code/loan-pilot
-pnpm db:up          # starts loanpilot-postgres on localhost:5544
-
-# 2. Set environment variables (or copy .env.example to .env.local in each app)
-# apps/api needs: DATABASE_URL, PORT=4000, JWT_SECRET, DEFAULT_TENANT_SLUG=rfs
-# apps/web needs: NEXT_PUBLIC_API_URL=http://localhost:4000/api
-# apps/dashboard needs: NEXT_PUBLIC_API_URL=http://localhost:4000/api
-
-# 3. Run the migration and seed (first time only, or after docker volume reset)
-pnpm --filter @loan-pilot/api prisma:migrate   # uses DATABASE_URL from env
+pnpm install
+pnpm db:up
+pnpm --filter @loan-pilot/api prisma:migrate
 pnpm --filter @loan-pilot/api db:seed
-
-# 4. Start everything
-pnpm dev            # turbo: api on :4000, web on :3000, dashboard on :3001
-
-# One-shot verification:
-pnpm typecheck && pnpm lint && pnpm test
+pnpm dev
+pnpm typecheck && pnpm lint && pnpm test && pnpm format:check
 ```
 
-**Seed user credentials (password: `password123`):**
-| Email | Role |
-|---|---|
-| `ops@loanpilot.na` | Platform operator |
-| `admin@raccoons.na` | Lender admin (RFS) |
-| `helena@email.na` | Borrower (Helena Kapenda, RFS) |
+Local addresses and seed sign-ins are in [`INFRASTRUCTURE.md`](INFRASTRUCTURE.md#local-development)
+and [`DATABASE.md`](DATABASE.md#seed-data-development).
 
----
+## Open work
 
-## Architecture notes
+**Platform**
 
-- **Money**: every monetary value in code, DB and API is **integer N$ cents**. `toCents(5000)` = 650000 (after 30% charge). Use `formatNad(cents)` for display.
-- **Multi-tenancy**: every tenant-scoped Prisma model has a `tenantId` field. Services must always filter on it. Public routes resolve the tenant from `x-tenant` header or `DEFAULT_TENANT_SLUG` env. Authenticated routes should resolve it from `@CurrentUser().tenantId`.
-- **Enums**: domain enums (`LoanType.Payday`, etc.) are string TypeScript enums. Prisma schema uses the same string values. Zod schemas use `z.nativeEnum(LoanType)`.
-- **No `let` / no `as` casts**: project rule. Use `const`. The ESLint rule for `as` permits `as const` (type annotation name = `const`).
-- **Arrow functions** for React components.
-- **Test files** use `.test.ts` (not `.spec.ts`).
-- **shadcn/ui** is Base Vega style. UI components live in `src/components/ui/` — do not lint them (they are generated).
-- The `apps/dashboard` `(app)` route group is the authenticated shell. All dashboard content pages go under `src/app/(app)/`.
+- A dedicated platform domain (optional; the platform runs on Raccoons' domain until then).
+- A real contact address for the platform page (`PLATFORM_CONTACT_EMAIL`).
 
----
+**Known gaps**
 
-## Prisma schema location
-
-```
-apps/api/prisma/schema.prisma   — source of truth
-apps/api/prisma/seed.ts         — dev seed (truncates + re-inserts on every run)
-apps/api/prisma/migrations/     — committed migrations
-```
-
-To regenerate the client after a schema change:
-```bash
-pnpm --filter @loan-pilot/api prisma:generate
-pnpm --filter @loan-pilot/api prisma:migrate   # creates a new migration
-```
-
----
-
-## Key file index
-
-```
-loan-pilot/
-├── packages/domain/src/
-│   ├── enums.ts             — TypeScript string enums
-│   ├── money.ts             — toCents, fromCents, formatNad, splitInstalments
-│   ├── loan-math.ts         — quote(), assessArrears()
-│   ├── interest-methods.ts  — renewalPosition(), quoteAmortised(), priceLoan()
-│   ├── affordability.ts     — assessAffordability()
-│   ├── schemas.ts           — Zod: createApplicationSchema, loginSchema
-│   └── auth.ts              — SessionUser interface, role helpers
-│
-├── apps/api/src/
-│   ├── main.ts              — global prefix /api, CORS, port 4000
-│   ├── app.module.ts        — root module
-│   ├── prisma/              — PrismaService (global)
-│   ├── common/              — zod-validation.pipe.ts, tenant.ts (requireTenantId)
-│   ├── health/              — GET /api/health
-│   ├── tenants/             — TenantsService.resolveForPublicRequest()
-│   ├── applications/        — POST (public) / GET (lender) /api/applications,
-│   │                          PATCH /api/applications/:id/status (approve → loan)
-│   ├── borrowers/           — CRUD /api/borrowers (lender roles, tenant-scoped)
-│   ├── loans/               — quote/create/list/detail/repayments/statement
-│   ├── stats/               — GET /api/stats/overview (role-branched KPIs)
-│   └── auth/                — POST /api/auth/login, GET /api/auth/me
-│                              JwtAuthGuard, RolesGuard, @CurrentUser, @Roles
-│
-├── apps/web/src/
-│   ├── app/                 — /, /loans, /about, /contact, /apply
-│   ├── components/site/     — SiteHeader, SiteFooter, PaydayCalculator, ApplyForm
-│   ├── lib/api.ts           — submitApplication()
-│   └── lib/site-data.ts     — COMPANY, NAV_LINKS, PRODUCTS, TRUST_STATS
-│
-└── apps/dashboard/src/
-    ├── app/layout.tsx        — root (AuthProvider, fonts)
-    ├── app/login/page.tsx    — /login
-    ├── app/(app)/layout.tsx  — auth guard + sidebar shell
-    ├── app/(app)/page.tsx    — overview (role-aware KPI cards)
-    ├── app/(app)/applications/page.tsx  — review + approve/decline
-    ├── app/(app)/borrowers/{page,[id]/page}.tsx — table + form, profile
-    ├── app/(app)/loans/{page,[id]/page}.tsx     — book, detail + repayments
-    ├── components/{status-badge,page-header}.tsx
-    ├── lib/api.ts            — apiFetch, login(), fetchMe()
-    ├── lib/use-api.ts        — useApi<T>() fetch hook
-    ├── lib/types.ts          — authenticated API response shapes (cents)
-    ├── lib/auth-context.tsx  — AuthProvider, useAuth()
-    └── lib/nav.ts            — navForRole(role)
-```
+- **SMS vendor**: only a log transport exists, so texted sign-in codes are not delivered.
+  Clients use emailed codes or Google on the web; the mobile app's sign-in depends on this.
+- **Billing**: plans are labels; nothing is charged and `Invoice` is unused.
+- **Self-service enrolment**: deliberately absent ([ADR 0010](adr/0010-operator-led-enrolment.md)).
+- **Client portal**: clients cannot pay online or download agreement PDFs (document download
+  is staff-only).
+- **Web apply form** has no draft autosave (the mobile app has).
+- **Mobile**: push reminders, EAS build profiles and store listings.
+- **Tests**: the API's unit tests mock Prisma; the e2e suite needs a database and is not run
+  in CI. The web and dashboard apps have no automated tests.
+- **Operations**: no uptime monitoring or alerting; one backup path for the database.

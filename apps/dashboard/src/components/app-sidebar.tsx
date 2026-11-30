@@ -54,9 +54,7 @@ const CollapsibleNavItem = ({
       render={<SidebarMenuItem />}
     >
       <CollapsibleTrigger
-        render={
-          <SidebarMenuButton tooltip={item.label} className="h-9 text-[15px] [&>svg]:size-[18px]" />
-        }
+        render={<SidebarMenuButton tooltip={item.label} className="h-9 text-sm" />}
       >
         <item.icon />
         <span>{item.label}</span>
@@ -71,7 +69,7 @@ const CollapsibleNavItem = ({
             <SidebarMenuSubItem key={sub.href}>
               <SidebarMenuSubButton
                 isActive={isActive(sub.href)}
-                className="h-8 text-[14px]"
+                className="h-8 text-sm"
                 render={<Link href={sub.href} />}
               >
                 <span>{sub.label}</span>
@@ -102,13 +100,16 @@ export const AppSidebar = ({ user, pendingCount }: { user: SessionUser; pendingC
     <Sidebar collapsible="icon">
       <SidebarHeader>
         {/* Current lender identity (one lender per user, so no switcher). */}
-        <div className="flex items-center gap-2 px-1 py-1.5">
+        <div className="flex items-center gap-2.5 px-1 py-1.5" title={tenantName}>
           <div className="flex aspect-square size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
             <span className="text-xs font-semibold">{tenantShort}</span>
           </div>
-          <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
-            <span className="truncate text-sm font-semibold">{tenantName}</span>
-            <span className="truncate text-xs capitalize text-muted-foreground">{tenantPlan}</span>
+          <div className="grid min-w-0 flex-1 text-left group-data-[collapsible=icon]:hidden">
+            {/* Up to two lines: lender names are long and a clipped one reads as a bug. */}
+            <span className="line-clamp-2 text-[13px] leading-snug font-semibold text-balance">
+              {tenantName}
+            </span>
+            <span className="truncate text-xs text-muted-foreground capitalize">{tenantPlan}</span>
           </div>
         </div>
       </SidebarHeader>
@@ -132,7 +133,7 @@ export const AppSidebar = ({ user, pendingCount }: { user: SessionUser; pendingC
                     <SidebarMenuButton
                       tooltip={item.label}
                       isActive={item.href ? isActive(item.href) : false}
-                      className="h-9 text-[15px] [&>svg]:size-[18px]"
+                      className="h-9 text-sm"
                       render={
                         <Link href={item.href ?? '#'}>
                           <item.icon />

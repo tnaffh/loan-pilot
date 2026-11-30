@@ -10,6 +10,8 @@ export interface OAuthProfile {
   email: string;
   name: string;
   picture?: string;
+  /** Whether Google vouches that the user controls the address. */
+  emailVerified: boolean;
 }
 
 const callbackUrl = (config: ConfigService): string =>
@@ -37,7 +39,8 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     profile: Profile,
     done: VerifyCallback,
   ): void {
-    const email = profile.emails?.[0]?.value;
+    const primary = profile.emails?.[0];
+    const email = primary?.value;
 
     if (!email) {
       done(new Error('Google account has no email'), undefined);
@@ -51,6 +54,9 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
       email: email.toLowerCase(),
       name: profile.displayName || email,
       picture: profile.photos?.[0]?.value,
+      // passport-google-oauth20 types `verified` as a boolean but Google's
+      // userinfo has sent the string 'true' in the past; accept both.
+      emailVerified: String(primary?.verified) === 'true',
     };
 
     done(null, oauthProfile);

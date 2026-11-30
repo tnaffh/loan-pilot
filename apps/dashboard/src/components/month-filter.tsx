@@ -49,9 +49,10 @@ interface MonthFilterProps {
 /** Month dropdown with an "All time" option; pairs with useMonthOptions(). */
 export const MonthFilter = ({ months, value, onChange }: MonthFilterProps) => (
   <Select value={value} onValueChange={(next) => onChange(next ?? ALL_MONTHS)}>
-    <SelectTrigger size="sm" className="w-42">
+    <SelectTrigger size="sm" className="h-9 w-40">
       <CalendarRange className="size-4 text-muted-foreground" />
-      <SelectValue />
+      {/* Base UI shows the raw value ("2026-09") unless told what to print. */}
+      <SelectValue>{value === ALL_MONTHS ? 'All time' : formatMonth(value)}</SelectValue>
     </SelectTrigger>
     <SelectContent>
       <SelectItem value={ALL_MONTHS}>All time</SelectItem>

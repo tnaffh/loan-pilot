@@ -48,6 +48,7 @@ import { DocumentsService, type DocumentView } from '../documents/documents.serv
 import { AgreementsService } from '../agreements/agreements.service';
 import { deriveScheduleProgress } from '../payments/schedule-progress';
 import { LoanCalculationService, isOpenLoan, renewalStateFor } from './loan-calculation.service';
+import { BORROWER_EMAIL_PROVIDER, borrowerEmailAccountId } from '../common/borrower-identity';
 
 export type LoanWithBorrower = Prisma.LoanGetPayload<{
   include: { borrower: { select: { id: true; firstName: true; lastName: true } } };
@@ -675,12 +676,31 @@ export class LoansService {
       },
     });
 
-    // An applicant who already signed in to the mobile app by SMS code has a
-    // borrower login with no Borrower yet; link it now so their loans appear
-    // without signing in again. Skipped if another login already holds it.
+    // An applicant who already signed in (by SMS code in the app, or by email
+    // code / Google on the web portal) has a borrower login with no Borrower
+    // yet; link it now so their loans appear without signing in again. Skipped
+    // if another login already holds it.
     const applicantPhone = phoneKey(application.phone);
+    const loginMatchers: Prisma.UserWhereInput[] = [
+      ...(applicantPhone ? [{ phone: applicantPhone }] : []),
+      ...(application.email
+        ? [
+            {
+              accounts: {
+                some: {
+                  provider: BORROWER_EMAIL_PROVIDER,
+                  providerAccountId: borrowerEmailAccountId(
+                    application.tenantId,
+                    application.email,
+                  ),
+                },
+              },
+            },
+          ]
+        : []),
+    ];
 
-    if (applicantPhone) {
+    if (loginMatchers.length > 0) {
       const alreadyLinked = await tx.user.findFirst({
         where: { borrowerId: borrower.id },
         select: { id: true },
@@ -690,7 +710,7 @@ export class LoansService {
         const login = await tx.user.findFirst({
           where: {
             tenantId: application.tenantId,
-            phone: applicantPhone,
+            OR: loginMatchers,
             role: UserRole.Borrower,
             borrowerId: null,
           },

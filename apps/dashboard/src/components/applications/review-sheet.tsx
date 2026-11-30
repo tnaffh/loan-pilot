@@ -21,6 +21,7 @@ import { Kv } from '@/components/kv';
 import { ActivityTimeline } from '@/components/activity-timeline';
 import { AiReviewPanel } from '@/components/ai/ai-review-panel';
 import { ApplicationDocuments } from '@/components/applications/application-documents';
+import { DecisionConfirmDialog } from '@/components/applications/approve-confirm-dialog';
 import { ApiError, apiFetch } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { useApi } from '@/lib/use-api';
@@ -45,6 +46,7 @@ export const ApplicationReviewSheet = ({ open, onOpenChange, applicationId }: Pr
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState<ApplicationStatus | null>(null);
   const [declining, setDeclining] = useState(false);
+  const [confirmingApproval, setConfirmingApproval] = useState(false);
 
   const decide = async (status: ApplicationStatus) => {
     if (!applicationId) return;
@@ -66,6 +68,7 @@ export const ApplicationReviewSheet = ({ open, onOpenChange, applicationId }: Pr
       }
 
       bumpRevalidation();
+      setConfirmingApproval(false);
       onOpenChange(false);
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : 'Something went wrong');
@@ -271,10 +274,7 @@ export const ApplicationReviewSheet = ({ open, onOpenChange, applicationId }: Pr
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      <Button
-                        disabled={busy !== null}
-                        onClick={() => decide(ApplicationStatus.Approved)}
-                      >
+                      <Button disabled={busy !== null} onClick={() => setConfirmingApproval(true)}>
                         {busy === ApplicationStatus.Approved ? (
                           <Loader2 className="animate-spin" />
                         ) : null}
@@ -311,6 +311,20 @@ export const ApplicationReviewSheet = ({ open, onOpenChange, applicationId }: Pr
           </>
         )}
       </SheetContent>
+      <DecisionConfirmDialog
+        target={
+          confirmingApproval && data
+            ? {
+                name: `${data.firstName} ${data.lastName}`,
+                amount: formatNad(data.amount),
+                decision: 'approve',
+              }
+            : null
+        }
+        busy={busy === ApplicationStatus.Approved}
+        onConfirm={() => decide(ApplicationStatus.Approved)}
+        onCancel={() => setConfirmingApproval(false)}
+      />
     </Sheet>
   );
 };

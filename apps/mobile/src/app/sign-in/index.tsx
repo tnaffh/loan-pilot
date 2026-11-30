@@ -31,8 +31,11 @@ const PhoneScreen = () => {
     setSending(true);
 
     try {
-      await requestCode(parsed.data.phone);
-      router.push({ pathname: '/sign-in/code', params: { phone: parsed.data.phone } });
+      // The schema also accepts an email (web portal); this screen only sends a phone.
+      const number = parsed.data.phone ?? phone;
+
+      await requestCode(number);
+      router.push({ pathname: '/sign-in/code', params: { phone: number } });
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Could not send a code. Try again.');
     } finally {

@@ -279,7 +279,10 @@ describe('ApplicationsService', () => {
 
     expect(userFindFirst).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ phone: '+264811112222', borrowerId: null }),
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([{ phone: '+264811112222' }]),
+          borrowerId: null,
+        }),
       }),
     );
     expect(userUpdate).toHaveBeenCalledWith({

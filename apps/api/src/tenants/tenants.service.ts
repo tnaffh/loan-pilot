@@ -1,7 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Tenant } from '@prisma/client';
-import { tenantBrandingSchema, type SessionUser, type TenantBranding } from '@loan-pilot/domain';
+import {
+  TenantStatus,
+  tenantBrandingSchema,
+  type SessionUser,
+  type TenantBranding,
+} from '@loan-pilot/domain';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -30,16 +35,24 @@ export class TenantsService {
   }
 
   /**
-   * Resolve the tenant that an unauthenticated request (e.g. the public apply
-   * form) belongs to. For now this is a single configured default tenant; later
-   * phases resolve it from the request subdomain or the authenticated user.
+   * Resolve the tenant that an unauthenticated request (the public apply form,
+   * a borrower asking for a sign-in code) belongs to. Tenant sites name their
+   * lender in the `x-tenant` header; a request without one falls back to
+   * `DEFAULT_TENANT_SLUG` (the mobile app, and single-site installs). A
+   * suspended lender takes no new applications and signs nobody in.
    */
   async resolveForPublicRequest(slug?: string): Promise<Tenant> {
-    const targetSlug = slug ?? this.config.get<string>('DEFAULT_TENANT_SLUG') ?? 'rfs';
+    const targetSlug = (slug ?? this.config.get<string>('DEFAULT_TENANT_SLUG') ?? 'rfs')
+      .trim()
+      .toLowerCase();
     const tenant = await this.findBySlug(targetSlug);
 
     if (!tenant) {
       throw new NotFoundException(`Unknown tenant "${targetSlug}"`);
+    }
+
+    if (tenant.status === TenantStatus.Suspended) {
+      throw new ForbiddenException('This lender is not available right now');
     }
 
     return tenant;

@@ -12,10 +12,10 @@ WORKDIR /app
 
 # --- Build: NEXT_PUBLIC_* must be present at build time (inlined into the bundle) ---
 FROM base AS build
+# The API as the BROWSER reaches it. There is no per-site URL to bake in: one image
+# serves every lender, and each request's Host decides whose site it is.
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
-ARG NEXT_PUBLIC_SITE_URL
-ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY . .
 RUN pnpm install --frozen-lockfile --filter @loan-pilot/web...
@@ -27,6 +27,9 @@ FROM base AS runner
 ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0
 ENV PORT=3000
+# Runtime, server-side only (set in docker-compose): how this container reaches the API
+# to ask which lender a host belongs to. Falls back to NEXT_PUBLIC_API_URL when unset.
+# ENV API_INTERNAL_URL=http://api:4000/api
 WORKDIR /app
 COPY --from=build /app/apps/web/.next/standalone ./
 COPY --from=build /app/apps/web/.next/static ./apps/web/.next/static

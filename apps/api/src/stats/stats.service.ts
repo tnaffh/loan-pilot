@@ -83,6 +83,49 @@ export interface LenderSeries {
   topExpenseCategories: { category: string; amount: number }[];
 }
 
+export interface AgeingBucket {
+  /** `current` (not yet due) or the days-late band. */
+  key: 'current' | '1-30' | '31-60' | '61-90' | '90+';
+  label: string;
+  loans: number;
+  /** Outstanding balance of the loans in the band, in cents. */
+  balance: number;
+}
+
+export interface UpcomingWeek {
+  /** Monday of the week, `YYYY-MM-DD`. */
+  weekStart: string;
+  label: string;
+  instalments: number;
+  /** Instalments falling due in the week, in cents. */
+  amount: number;
+}
+
+/** Where the open book stands: how late it is, and what is due to come in. */
+export interface LenderPortfolio {
+  ageing: AgeingBucket[];
+  upcoming: UpcomingWeek[];
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const UPCOMING_WEEKS = 8;
+
+const AGEING_BANDS: { key: AgeingBucket['key']; label: string; upTo: number }[] = [
+  { key: '1-30', label: '1–30 days', upTo: 30 },
+  { key: '31-60', label: '31–60 days', upTo: 60 },
+  { key: '61-90', label: '61–90 days', upTo: 90 },
+  { key: '90+', label: 'Over 90 days', upTo: Number.POSITIVE_INFINITY },
+];
+
+/** Midnight UTC of the Monday on or before `date`. */
+const weekStartOf = (date: Date): Date => {
+  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+
+  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+
+  return day;
+};
+
 const MONTH_LABELS = [
   'Jan',
   'Feb',
@@ -214,6 +257,72 @@ export class StatsService {
     }
 
     return { monthly, statusMix, topExpenseCategories };
+  }
+
+  /**
+   * Arrears ageing of the open book and the instalments falling due over the
+   * coming weeks. Operational figures (no profit or cash position), so they are
+   * shared with every role that can see the overview charts.
+   */
+  async lenderPortfolio(tenantId: string, now: Date = new Date()): Promise<LenderPortfolio> {
+    const firstWeek = weekStartOf(now);
+    const horizon = new Date(firstWeek.getTime() + UPCOMING_WEEKS * 7 * DAY_MS);
+    const [openLoans, dueItems] = await Promise.all([
+      this.prisma.loan.findMany({
+        where: { tenantId, status: { in: OPEN_STATUSES }, balance: { gt: 0 } },
+        select: { balance: true, nextDueAt: true },
+      }),
+      this.prisma.repaymentScheduleItem.findMany({
+        where: {
+          loan: { tenantId, status: { in: OPEN_STATUSES } },
+          status: 'due',
+          dueAt: { gte: firstWeek, lt: horizon },
+        },
+        select: { dueAt: true, amount: true },
+      }),
+    ]);
+
+    const ageing: AgeingBucket[] = [
+      { key: 'current', label: 'Not yet due', loans: 0, balance: 0 },
+      ...AGEING_BANDS.map((band) => ({ key: band.key, label: band.label, loans: 0, balance: 0 })),
+    ];
+
+    for (const loan of openLoans) {
+      const daysLate = loan.nextDueAt
+        ? Math.floor((now.getTime() - loan.nextDueAt.getTime()) / DAY_MS)
+        : 0;
+      const bandIndex =
+        daysLate <= 0 ? -1 : AGEING_BANDS.findIndex((band) => daysLate <= band.upTo);
+      const bucket = ageing[bandIndex + 1];
+
+      if (bucket) {
+        bucket.loans += 1;
+        bucket.balance += loan.balance;
+      }
+    }
+
+    const upcoming: UpcomingWeek[] = Array.from({ length: UPCOMING_WEEKS }, (_, index) => {
+      const start = new Date(firstWeek.getTime() + index * 7 * DAY_MS);
+
+      return {
+        weekStart: start.toISOString().slice(0, 10),
+        label: `${start.getUTCDate()} ${MONTH_LABELS[start.getUTCMonth()] ?? ''}`,
+        instalments: 0,
+        amount: 0,
+      };
+    });
+
+    for (const item of dueItems) {
+      const week =
+        upcoming[Math.floor((item.dueAt.getTime() - firstWeek.getTime()) / (7 * DAY_MS))];
+
+      if (week) {
+        week.instalments += 1;
+        week.amount += item.amount;
+      }
+    }
+
+    return { ageing, upcoming };
   }
 
   /**

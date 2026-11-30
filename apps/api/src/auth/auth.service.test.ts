@@ -28,6 +28,7 @@ describe('AuthService.handleOAuth', () => {
     provider: 'google',
     providerAccountId: 'g-123',
     email: 'staff@raccoonsfinance.com',
+    emailVerified: true,
     name: 'Staff Member',
   };
 
@@ -46,11 +47,29 @@ describe('AuthService.handleOAuth', () => {
     service = moduleRef.get(AuthService);
   });
 
-  it('rejects an email outside the allowed domains', async () => {
+  it('rejects a staff account outside the allowed domains', async () => {
+    userFindUnique.mockResolvedValue({ id: 'u1', status: UserStatus.Active });
     const result = await service.handleOAuth({ ...profile, email: 'someone@gmail.com' });
 
     expect(result).toEqual({ ok: false, error: 'domain_not_allowed' });
-    expect(userFindUnique).not.toHaveBeenCalled();
+  });
+
+  it('reports an unknown outside-domain address as not invited, so it can be tried as a client', async () => {
+    userFindUnique.mockResolvedValue(null);
+    const result = await service.handleOAuth({ ...profile, email: 'someone@gmail.com' });
+
+    expect(result).toEqual({ ok: false, error: 'not_invited' });
+  });
+
+  it('rejects staff of a suspended lender', async () => {
+    userFindUnique.mockResolvedValue({
+      id: 'u1',
+      status: UserStatus.Active,
+      tenant: { status: 'suspended' },
+    });
+    const result = await service.handleOAuth(profile);
+
+    expect(result).toEqual({ ok: false, error: 'tenant_suspended' });
   });
 
   it('rejects a non-invited account (invite-only)', async () => {

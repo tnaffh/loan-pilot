@@ -2,11 +2,9 @@ import {
   Banknote,
   Building2,
   CalendarDays,
-  CreditCard,
   FileBarChart,
   KeyRound,
   LayoutDashboard,
-  Receipt,
   ShieldCheck,
   Settings,
   Users,
@@ -41,9 +39,8 @@ const PLATFORM_NAV: NavGroup[] = [
     label: 'Operate',
     items: [
       { href: '/', label: 'Overview', icon: LayoutDashboard },
-      { href: '/tenants', label: 'Tenants', icon: Building2 },
-      { href: '/users', label: 'Users', icon: ShieldCheck },
-      { href: '/billing', label: 'Billing', icon: Receipt },
+      { href: '/tenants', label: 'Lenders', icon: Building2 },
+      { href: '/users', label: 'Operators', icon: ShieldCheck },
     ],
   },
 ];
@@ -67,25 +64,15 @@ const LENDER_NAV: NavGroup[] = [
   },
 ];
 
-const BORROWER_NAV: NavGroup[] = [
-  {
-    label: 'My account',
-    items: [
-      { href: '/', label: 'Overview', icon: LayoutDashboard },
-      { href: '/loans', label: 'My loans', icon: Banknote },
-      { href: '/statements', label: 'Statements', icon: CreditCard },
-    ],
-  },
-];
-
 /** Nav for a user, with the Admin group's items gated by granular permissions. */
 export const navForUser = (user: SessionUser): NavGroup[] => {
   if (isPlatform(user.role)) {
     return PLATFORM_NAV;
   }
 
+  // Clients use the portal shell, which has no sidebar.
   if (user.role === UserRole.Borrower) {
-    return BORROWER_NAV;
+    return [];
   }
 
   const adminItems: NavItem[] = [];
@@ -121,12 +108,10 @@ const TITLES: { prefix: string; title: string }[] = [
   { prefix: '/calendar', title: 'Calendar' },
   { prefix: '/expenses', title: 'Finance' },
   { prefix: '/reports', title: 'Reports' },
-  { prefix: '/tenants', title: 'Tenants' },
+  { prefix: '/tenants', title: 'Lenders' },
   { prefix: '/users', title: 'Users' },
   { prefix: '/roles', title: 'Roles' },
   { prefix: '/settings', title: 'Settings' },
-  { prefix: '/billing', title: 'Billing' },
-  { prefix: '/statements', title: 'Statements' },
   { prefix: '/', title: 'Overview' },
 ];
 

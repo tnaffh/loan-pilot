@@ -347,19 +347,34 @@ export const forgotPasswordSchema = z.object({
 });
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 
-/** Borrower sign-in, step 1: ask for a one-time code by SMS (mobile app). */
-export const otpRequestSchema = z.object({
+/**
+ * Borrower sign-in, step 1: ask for a one-time code, sent by SMS to `phone`
+ * (the mobile app) or by email to `email` (the web portal). Exactly one is given.
+ */
+const otpDestinationShape = {
   phone: z
     .string()
     .min(6, 'Enter your phone number')
-    .refine(isPlausiblePhone, 'Enter a valid phone number'),
-});
+    .refine(isPlausiblePhone, 'Enter a valid phone number')
+    .optional(),
+  email: z.string().trim().toLowerCase().email('Enter a valid email address').optional(),
+};
+
+const hasOneDestination = (value: { phone?: string; email?: string }): boolean =>
+  Boolean(value.phone) !== Boolean(value.email);
+
+export const otpRequestSchema = z
+  .object(otpDestinationShape)
+  .refine(hasOneDestination, { message: 'Enter a phone number or an email address' });
 export type OtpRequestInput = z.infer<typeof otpRequestSchema>;
 
 /** Borrower sign-in, step 2: exchange the 6-digit code for a session. */
-export const otpVerifySchema = otpRequestSchema.extend({
-  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
-});
+export const otpVerifySchema = z
+  .object({
+    ...otpDestinationShape,
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+  })
+  .refine(hasOneDestination, { message: 'Enter a phone number or an email address' });
 export type OtpVerifyInput = z.infer<typeof otpVerifySchema>;
 
 /** Set a new password from a reset link. */

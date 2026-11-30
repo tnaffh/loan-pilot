@@ -316,4 +316,49 @@ describe('StatsService', () => {
       expect(overview.unreleased).toBeUndefined();
     });
   });
+  describe('lenderPortfolio', () => {
+    const now = new Date('2026-11-30T10:00:00Z'); // a Monday
+    const daysAgo = (days: number): Date => new Date(now.getTime() - days * 86_400_000);
+
+    it('bands open loans by how late they are and buckets due instalments by week', async () => {
+      const portfolioPrisma = {
+        loan: {
+          findMany: jest.fn().mockResolvedValue([
+            { balance: 100_00, nextDueAt: daysAgo(-5) },
+            { balance: 200_00, nextDueAt: daysAgo(12) },
+            { balance: 300_00, nextDueAt: daysAgo(45) },
+            { balance: 400_00, nextDueAt: daysAgo(400) },
+            { balance: 50_00, nextDueAt: null },
+          ]),
+        },
+        repaymentScheduleItem: {
+          findMany: jest.fn().mockResolvedValue([
+            { dueAt: new Date('2026-12-01T00:00:00Z'), amount: 10_00 },
+            { dueAt: new Date('2026-12-06T23:00:00Z'), amount: 20_00 },
+            { dueAt: new Date('2026-12-07T00:00:00Z'), amount: 40_00 },
+          ]),
+        },
+      };
+      const moduleRef = await Test.createTestingModule({
+        providers: [StatsService, { provide: PrismaService, useValue: portfolioPrisma }],
+      }).compile();
+      const portfolio = await moduleRef.get(StatsService).lenderPortfolio('tenant_1', now);
+
+      expect(portfolio.ageing.map((bucket) => [bucket.key, bucket.loans, bucket.balance])).toEqual([
+        ['current', 2, 150_00],
+        ['1-30', 1, 200_00],
+        ['31-60', 1, 300_00],
+        ['61-90', 0, 0],
+        ['90+', 1, 400_00],
+      ]);
+      expect(portfolio.upcoming).toHaveLength(8);
+      expect(portfolio.upcoming[0]).toEqual({
+        weekStart: '2026-11-30',
+        label: '30 Nov',
+        instalments: 2,
+        amount: 30_00,
+      });
+      expect(portfolio.upcoming[1]).toMatchObject({ weekStart: '2026-12-07', amount: 40_00 });
+    });
+  });
 });

@@ -152,7 +152,16 @@ model Tenant {
   plan      PlanId       @default(starter)
   status    TenantStatus @default(trial)
   town      String?
+  // Storage key of the lender's logo (see StorageService), served publicly
+  // through GET /api/public/sites/:slug/logo.
   logoUrl   String?
+  // A domain the lender brings for their public site (bare, no "www."). The
+  // site is always also reachable at <slug>.<PLATFORM_ROOT_DOMAIN>.
+  customDomain String?   @unique
+  // Landing-page template (a SiteTemplateId from @loan-pilot/domain).
+  siteTemplate String    @default("trust")
+  // Lender-editable landing-page copy, validated by the domain siteContentSchema.
+  siteContent  Json      @default("{}")
   joinedAt  DateTime     @default(now())
   createdAt DateTime     @default(now())
   updatedAt DateTime     @updatedAt
@@ -706,17 +715,20 @@ model LoanApplication {
 }
 
 /**
- * A one-time SMS sign-in code for the borrower mobile app. Only the peppered
+ * A one-time sign-in code for a borrower, sent by SMS (mobile app) or email
+ * (web portal); the table predates email codes, hence the name. Only the peppered
  * sha256 of the code is stored; a code is single-use, short-lived and locks
- * after a few wrong attempts. Rows double as the per-number send log that the
+ * after a few wrong attempts. Rows double as the per-destination send log that the
  * resend cooldown and hourly cap are counted from.
  */
 model PhoneOtp {
   id         String    @id @default(cuid())
   tenantId   String
   tenant     Tenant    @relation(fields: [tenantId], references: [id])
-  // E.164 phone key the code was sent to.
-  phone      String
+  // Where the code was sent: an E.164 phone key (SMS) or a lower-cased email
+  // address. Exactly one is set.
+  phone      String?
+  email      String?
   codeHash   String
   expiresAt  DateTime
   attempts   Int       @default(0)
@@ -724,6 +736,7 @@ model PhoneOtp {
   createdAt  DateTime  @default(now())
 
   @@index([tenantId, phone, createdAt])
+  @@index([tenantId, email, createdAt])
 }
 
 model ApplicationReference {

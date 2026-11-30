@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Controller,
@@ -12,6 +12,7 @@ import {
 } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -38,6 +39,7 @@ import {
   createApplicationSchema,
   formatNad,
   isDocumentSlotRequired,
+  parseNamibianId,
   MAX_FILES_PER_DOCUMENT_SLOT,
   toCents,
   type CreateApplicationInput,
@@ -45,7 +47,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import { DatePicker } from '@/components/ui/date-picker';
 import { FileUpload } from '@/components/ui/file-upload';
 import { Input } from '@/components/ui/input';
 import { SignaturePad } from '@/components/ui/signature-pad';
@@ -58,6 +59,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { PhotoUpload } from '@/components/ui/photo-upload';
+import { DateOfBirthField } from '@/components/site/date-of-birth-field';
 import { FormField } from '@/components/site/form-field';
 import { TermsContent } from '@/components/site/terms-content';
 import { cn } from '@/lib/utils';
@@ -68,14 +70,36 @@ import {
   type ApplicationResult,
 } from '@/lib/api';
 import { computeQuote, fetchPricingConfig, type PricingConfig } from '@/lib/pricing';
-import { PRODUCTS } from '@/lib/site-data';
 
 const STEPS = APPLICATION_STEPS;
 const STEP_FIELDS = APPLICATION_STEP_FIELDS;
 const DOCUMENT_SLOTS = APPLICATION_DOCUMENT_SLOTS;
+/** The step that holds the supporting documents ("References & docs"). */
+const DOCUMENTS_STEP = 3;
 
-export const ApplyForm = () => {
+/** A loan type offered on the form, in the lender's own words. */
+export interface ApplyFormProduct {
+  type: LoanType;
+  title: string;
+  /** One short line under the title, e.g. "1–5 months · no collateral". */
+  note: string;
+}
+
+interface ApplyFormProps {
+  /** Slug of the lender the application is for (sent as `x-tenant`). */
+  tenant: string;
+  products: readonly ApplyFormProduct[];
+}
+
+export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
   const [step, setStep] = useState(0);
+  // The furthest step reached, so the stepper only lets people go back to
+  // steps they have already been through.
+  const [furthest, setFurthest] = useState(0);
+  // True while the date of birth on the form is the one read from the ID number.
+  const [dobFromId, setDobFromId] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
   const [result, setResult] = useState<ApplicationResult | null>(null);
   // Several files per slot: a statement often comes as one PDF per month.
   const [docs, setDocs] = useState<Partial<Record<DocumentKind, File[]>>>({});
@@ -85,14 +109,14 @@ export const ApplyForm = () => {
   const [pricing, setPricing] = useState<PricingConfig | null>(null);
 
   useEffect(() => {
-    fetchPricingConfig().then(setPricing);
-  }, []);
+    fetchPricingConfig(tenant).then(setPricing);
+  }, [tenant]);
 
   const form = useForm<CreateApplicationInput>({
     resolver: zodResolver(createApplicationSchema),
     mode: 'onBlur',
     defaultValues: {
-      loanType: LoanType.Payday,
+      loanType: products[0]?.type ?? LoanType.Payday,
       amount: 5000,
       termMonths: 1,
       purpose: '',
@@ -150,6 +174,7 @@ export const ApplyForm = () => {
     handleSubmit,
     trigger,
     setValue,
+    getValues,
     formState: { errors, isSubmitting },
   } = form;
 
@@ -176,26 +201,93 @@ export const ApplyForm = () => {
       ? computeQuote(pricing, { amount: watchedAmount, termMonths: watchedTerm, type: watchedType })
       : null;
 
-  const next = async () => {
-    const valid = await trigger(STEP_FIELDS[step]);
-
-    if (valid) {
-      setStep((current) => Math.min(current + 1, STEPS.length - 1));
+  // Every step change starts the applicant at the top of the new step. Without
+  // this the page keeps its scroll position, so pressing Continue at the bottom
+  // of one step lands at the bottom of the next.
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
 
       return;
     }
 
-    // Surface why the step is blocked — some failing fields (e.g. a hidden
-    // postal address) aren't on screen, so an inline error alone is invisible.
+    const card = cardRef.current;
+
+    if (!card) return;
+    // 'instant', not 'auto': the page sets scroll-behavior: smooth for anchor
+    // links, and here that would rewind the whole previous step on screen.
+    card.scrollIntoView({ block: 'start', behavior: 'instant' });
+    card.querySelector<HTMLElement>('[data-step-heading]')?.focus({ preventScroll: true });
+  }, [step, result]);
+
+  const goTo = (target: number): void => {
+    setStep(target);
+    setFurthest((current) => Math.max(current, target));
+  };
+
+  /** Bring the first field with an error into view and put the cursor in it. */
+  const focusFirstError = (): void => {
+    // Wait for the error messages to render.
+    window.setTimeout(() => {
+      // Looked up in the document rather than through the card ref: this runs
+      // from submit handlers that are created during render.
+      const message = document.querySelector<HTMLElement>('[data-apply-form] [data-field-error]');
+      const field = message?.parentElement;
+
+      if (!field) return;
+      field.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      field
+        .querySelector<HTMLElement>('input, select, textarea, button, [tabindex]')
+        ?.focus({ preventScroll: true });
+    }, 50);
+  };
+
+  const next = async () => {
+    const valid = await trigger(STEP_FIELDS[step]);
+    // Documents upload separately from the form, so they are checked here: the
+    // applicant should find out on this step, not after signing.
+    const docsValid =
+      step === DOCUMENTS_STEP ? validateDocs() : step === 0 ? validateCollateralPhotos() : true;
+
+    if (valid && docsValid) {
+      goTo(Math.min(step + 1, STEPS.length - 1));
+
+      return;
+    }
+
+    focusFirstError();
+
+    // The first problem is now in view and focused; the toast only says how
+    // many there are, so it does not bury the form under a list.
     const messages = collectStepErrors(form.formState.errors, STEP_FIELDS[step] ?? []);
     const { toast } = await import('sonner');
 
-    toast.error('Please fix the highlighted fields', {
-      description: messages.length ? messages.join(' · ') : undefined,
-    });
+    toast.error(
+      !valid
+        ? messages.length > 1
+          ? `${messages.length} fields need your attention`
+          : (messages[0] ?? 'Please fix the highlighted field')
+        : 'Please add the required files',
+    );
   };
 
-  const back = () => setStep((current) => Math.max(current - 1, 0));
+  const back = () => goTo(Math.max(step - 1, 0));
+
+  // A Namibian ID number starts with the date of birth. Fill it in for the
+  // applicant unless they have already entered one themselves.
+  const prefillDateOfBirth = (idNumber: string): void => {
+    const parsed = parseNamibianId(idNumber);
+
+    if (!parsed.isNamibianId || !parsed.dateOfBirth) return;
+    const current = getValues('dateOfBirth');
+
+    if (current === parsed.dateOfBirth) return;
+
+    if (!current || dobFromId) {
+      setValue('dateOfBirth', parsed.dateOfBirth, { shouldValidate: true, shouldDirty: true });
+      setDobFromId(true);
+    }
+  };
 
   /** Collect every validation message under the given step's field roots, so a
    * blocked "Continue" can list them (some failing fields may be off-screen). */
@@ -241,12 +333,13 @@ export const ApplyForm = () => {
   const onInvalid = async (errs: FieldErrors<CreateApplicationInput>) => {
     const target = stepOfFirstError(errs);
 
-    setStep(target);
+    goTo(target);
     // Surface the errors on the destination step's fields.
     await trigger(STEP_FIELDS[target]);
+    focusFirstError();
     const { toast } = await import('sonner');
 
-    toast.error('Please fix the highlighted fields before submitting.');
+    toast.error(`Please fix the highlighted fields in "${STEPS[target]}" before submitting.`);
   };
 
   /** Whether a slot is required for the current loan type. Collateral loans make
@@ -256,7 +349,7 @@ export const ApplyForm = () => {
 
   /** Required supporting documents aren't part of the zod schema (they upload
    * separately), so gate them here. Returns true when all required files are
-   * attached, otherwise sets per-slot errors. Collateral loans also require a photo. */
+   * attached, otherwise sets per-slot errors. */
   const validateDocs = (): boolean => {
     const errs: Partial<Record<DocumentKind, string>> = {};
 
@@ -267,15 +360,33 @@ export const ApplyForm = () => {
     }
 
     setDocErrors(errs);
-    const photosMissing = isCollateral && collateralPhotos.length < 1;
 
-    setPhotoError(photosMissing ? 'At least one photo of the collateral is required' : null);
+    return Object.keys(errs).length === 0;
+  };
 
-    return Object.keys(errs).length === 0 && !photosMissing;
+  /** Collateral loans need at least one photo of the asset (asked on the first step). */
+  const validateCollateralPhotos = (): boolean => {
+    const missing = isCollateral && collateralPhotos.length < 1;
+
+    setPhotoError(missing ? 'At least one photo of the collateral is required' : null);
+
+    return !missing;
   };
 
   const onSubmit = handleSubmit(async (values) => {
+    if (!validateCollateralPhotos()) {
+      goTo(0);
+      focusFirstError();
+      const { toast } = await import('sonner');
+
+      toast.error('Please add a photo of the collateral before submitting.');
+
+      return;
+    }
+
     if (!validateDocs()) {
+      goTo(DOCUMENTS_STEP);
+      focusFirstError();
       const { toast } = await import('sonner');
 
       toast.error('Please attach the required documents before submitting.');
@@ -284,7 +395,7 @@ export const ApplyForm = () => {
     }
 
     try {
-      const response = await submitApplication(values);
+      const response = await submitApplication(tenant, values);
 
       // Best-effort: upload any chosen documents + collateral photos against the
       // new application.
@@ -292,9 +403,11 @@ export const ApplyForm = () => {
         (docs[slot.kind] ?? []).map((file) => ({ kind: slot.kind, file })),
       );
       const uploads = [
-        ...chosen.map(({ kind, file }) => uploadApplicationDocument(response.id, kind, file)),
+        ...chosen.map(({ kind, file }) =>
+          uploadApplicationDocument(tenant, response.id, kind, file),
+        ),
         ...collateralPhotos.map((file) =>
-          uploadApplicationDocument(response.id, DocumentKind.CollateralPhoto, file),
+          uploadApplicationDocument(tenant, response.id, DocumentKind.CollateralPhoto, file),
         ),
       ];
 
@@ -336,11 +449,13 @@ export const ApplyForm = () => {
           : 'text-warning';
 
     return (
-      <Card>
+      <Card ref={cardRef} className="scroll-mt-32">
         <CardContent className="space-y-6 py-12 text-center">
           <Icon className={cn('mx-auto size-14', tone)} />
           <div className="space-y-2">
-            <h2 className="text-2xl">Application received</h2>
+            <h2 className="text-2xl outline-none" tabIndex={-1} data-step-heading>
+              Application received
+            </h2>
             <p className="mx-auto max-w-md text-muted-foreground">
               {AFFORDABILITY_OUTCOME_COPY[result.affordability]}
             </p>
@@ -365,40 +480,88 @@ export const ApplyForm = () => {
               </div>
             </div>
           </div>
-          <Button render={<Link href="/" />}>Back to home</Button>
+          <Button nativeButton={false} render={<Link href="/" />}>
+            Back to home
+          </Button>
         </CardContent>
       </Card>
     );
   }
 
   return (
-    <Card>
-      <CardContent className="px-6 py-8 sm:px-10 sm:py-10">
+    <Card ref={cardRef} className="scroll-mt-32" data-apply-form>
+      <CardContent className="px-5 py-7 sm:px-10 sm:py-10">
         {/* Stepper */}
-        <ol className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {STEPS.map((label, index) => (
-            <li key={label} className="space-y-1.5">
-              <div
-                className={cn('h-1.5 rounded-full', index <= step ? 'bg-primary' : 'bg-muted')}
-              />
-              <span
-                className={cn(
-                  'text-xs',
-                  index === step ? 'font-medium text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                {label}
-              </span>
-            </li>
-          ))}
-        </ol>
+        <nav aria-label="Application progress">
+          <p className="text-sm text-muted-foreground">
+            Step {step + 1} of {STEPS.length}
+            <span className="font-medium text-foreground"> · {STEPS[step]}</span>
+          </p>
+          <ol className="mt-3 grid grid-cols-5 gap-1.5 sm:gap-3">
+            {STEPS.map((label, index) => {
+              const done = index < step;
+              const current = index === step;
+              const reachable = index <= furthest && !current;
+
+              return (
+                <li key={label}>
+                  <button
+                    type="button"
+                    disabled={!reachable}
+                    onClick={() => goTo(index)}
+                    aria-current={current ? 'step' : undefined}
+                    aria-label={`Step ${index + 1}: ${label}${done ? ' (completed)' : ''}`}
+                    className={cn(
+                      'group flex w-full flex-col gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                      reachable ? 'cursor-pointer' : 'cursor-default',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'h-1.5 w-full rounded-full transition-colors',
+                        done || current ? 'bg-primary' : 'bg-muted',
+                      )}
+                    />
+                    <span className="flex items-center gap-1.5">
+                      <span
+                        className={cn(
+                          'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
+                          current && 'bg-primary text-primary-foreground',
+                          done && 'bg-primary/15 text-primary',
+                          !current && !done && 'bg-muted text-muted-foreground',
+                        )}
+                      >
+                        {done ? <Check className="size-3" /> : index + 1}
+                      </span>
+                      <span
+                        className={cn(
+                          'hidden text-xs leading-tight sm:block',
+                          current ? 'font-medium text-foreground' : 'text-muted-foreground',
+                          reachable && 'group-hover:text-foreground',
+                        )}
+                      >
+                        {label}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
 
         <div className="mt-8 border-t pt-8">
           <form onSubmit={onSubmit} noValidate>
             {step === 0 && (
               <div className="space-y-6">
                 <div className="space-y-1">
-                  <h2 className="text-2xl tracking-tight">What do you need?</h2>
+                  <h2
+                    className="text-2xl tracking-tight outline-none"
+                    tabIndex={-1}
+                    data-step-heading
+                  >
+                    What do you need?
+                  </h2>
                   <p className="text-muted-foreground">
                     Choose your loan type and how much you would like to borrow.
                   </p>
@@ -411,11 +574,15 @@ export const ApplyForm = () => {
                     <RadioGroup
                       value={field.value}
                       onValueChange={field.onChange}
-                      className="grid gap-3 sm:grid-cols-3"
+                      aria-label="Loan type"
+                      className={cn(
+                        'grid gap-3',
+                        products.length > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2',
+                      )}
                     >
-                      {PRODUCTS.map((product) => (
+                      {products.map((product) => (
                         <label
-                          key={product.id}
+                          key={product.type}
                           className={cn(
                             'flex cursor-pointer flex-col rounded-xl border p-4 transition-colors',
                             field.value === product.type
@@ -427,9 +594,7 @@ export const ApplyForm = () => {
                             <span className="font-medium">{product.title}</span>
                             <RadioGroupItem value={product.type} />
                           </div>
-                          <span className="mt-1 text-xs text-muted-foreground">
-                            {product.term} · {product.collateral} collateral
-                          </span>
+                          <span className="mt-1 text-xs text-muted-foreground">{product.note}</span>
                         </label>
                       ))}
                     </RadioGroup>
@@ -467,7 +632,11 @@ export const ApplyForm = () => {
                           disabled={isPayday}
                         >
                           <SelectTrigger id="termMonths" className="w-full">
-                            <SelectValue placeholder="Select term" />
+                            <SelectValue placeholder="Select term">
+                              {(value: string | null) =>
+                                value ? `${value} month${value === '1' ? '' : 's'}` : 'Select term'
+                              }
+                            </SelectValue>
                           </SelectTrigger>
                           <SelectContent>
                             {(isPayday ? [1] : [1, 2, 3, 4, 5]).map((month) => (
@@ -616,7 +785,13 @@ export const ApplyForm = () => {
             {step === 1 && (
               <div className="space-y-6">
                 <div className="space-y-1">
-                  <h2 className="text-2xl tracking-tight">Personal details</h2>
+                  <h2
+                    className="text-2xl tracking-tight outline-none"
+                    tabIndex={-1}
+                    data-step-heading
+                  >
+                    Personal details
+                  </h2>
                   <p className="text-muted-foreground">
                     Exactly as they appear on your Namibian ID or passport.
                   </p>
@@ -638,23 +813,38 @@ export const ApplyForm = () => {
                     error={errors.idNumber?.message}
                     description="Namibian 11-digit ID or your passport number"
                   >
-                    <Input id="idNumber" inputMode="numeric" {...register('idNumber')} />
+                    <Input
+                      id="idNumber"
+                      autoComplete="off"
+                      {...register('idNumber', {
+                        onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+                          prefillDateOfBirth(event.target.value),
+                      })}
+                    />
                   </FormField>
                   <FormField
                     label="Date of birth"
                     htmlFor="dateOfBirth"
                     error={errors.dateOfBirth?.message}
+                    description={
+                      dobFromId
+                        ? 'Filled in from your ID number — please check it is right.'
+                        : 'A Namibian ID number fills this in for you.'
+                    }
                   >
                     <Controller
                       control={control}
                       name="dateOfBirth"
-                      render={({ field }) => (
-                        <DatePicker
+                      render={({ field, fieldState }) => (
+                        <DateOfBirthField
                           id="dateOfBirth"
                           value={field.value}
-                          onChange={field.onChange}
-                          disableFuture
-                          placeholder="Select your date of birth"
+                          onChange={(value) => {
+                            setDobFromId(false);
+                            field.onChange(value);
+                          }}
+                          onBlur={field.onBlur}
+                          invalid={Boolean(fieldState.error)}
                         />
                       )}
                     />
@@ -674,8 +864,61 @@ export const ApplyForm = () => {
                     />
                   </FormField>
                   <FormField label="Email" htmlFor="email" error={errors.email?.message}>
-                    <Input id="email" type="email" autoComplete="email" {...register('email')} />
+                    <Input
+                      id="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      {...register('email')}
+                    />
                   </FormField>
+                  <FormField label="Gender" htmlFor="gender" optional>
+                    <Controller
+                      control={control}
+                      name="gender"
+                      render={({ field }) => (
+                        <Select value={field.value || undefined} onValueChange={field.onChange}>
+                          <SelectTrigger id="gender" className="w-full">
+                            <SelectValue placeholder="Select" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {GENDER_OPTIONS.map((option) => (
+                              <SelectItem key={option} value={option}>
+                                {option}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </FormField>
+                  <FormField label="Marital status" htmlFor="maritalStatus" optional>
+                    <Controller
+                      control={control}
+                      name="maritalStatus"
+                      render={({ field }) => (
+                        <Select value={field.value || undefined} onValueChange={field.onChange}>
+                          <SelectTrigger id="maritalStatus" className="w-full">
+                            <SelectValue placeholder="Select" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {MARITAL_STATUS_OPTIONS.map((option) => (
+                              <SelectItem key={option} value={option}>
+                                {option}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </FormField>
+                </div>
+
+                <div className="space-y-1 border-t pt-6">
+                  <h3 className="font-heading text-lg font-medium">Where you live</h3>
+                  <p className="text-sm text-muted-foreground">Your current home address.</p>
+                </div>
+                <div className="grid gap-5 sm:grid-cols-2">
                   <FormField
                     label="Street address"
                     htmlFor="address.street"
@@ -725,46 +968,6 @@ export const ApplyForm = () => {
                     error={errors.address?.country?.message}
                   >
                     <Input id="address.country" {...register('address.country')} />
-                  </FormField>
-                  <FormField label="Gender" htmlFor="gender" optional>
-                    <Controller
-                      control={control}
-                      name="gender"
-                      render={({ field }) => (
-                        <Select value={field.value || undefined} onValueChange={field.onChange}>
-                          <SelectTrigger id="gender" className="w-full">
-                            <SelectValue placeholder="Select" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {GENDER_OPTIONS.map((option) => (
-                              <SelectItem key={option} value={option}>
-                                {option}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                  </FormField>
-                  <FormField label="Marital status" htmlFor="maritalStatus" optional>
-                    <Controller
-                      control={control}
-                      name="maritalStatus"
-                      render={({ field }) => (
-                        <Select value={field.value || undefined} onValueChange={field.onChange}>
-                          <SelectTrigger id="maritalStatus" className="w-full">
-                            <SelectValue placeholder="Select" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {MARITAL_STATUS_OPTIONS.map((option) => (
-                              <SelectItem key={option} value={option}>
-                                {option}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
                   </FormField>
                 </div>
 
@@ -848,7 +1051,13 @@ export const ApplyForm = () => {
             {step === 2 && (
               <div className="space-y-6">
                 <div className="space-y-1">
-                  <h2 className="text-2xl tracking-tight">Employment &amp; bank</h2>
+                  <h2
+                    className="text-2xl tracking-tight outline-none"
+                    tabIndex={-1}
+                    data-step-heading
+                  >
+                    Employment &amp; bank
+                  </h2>
                   <p className="text-muted-foreground">
                     We use this to assess affordability — you always keep at least 50% of your
                     income.
@@ -996,25 +1205,32 @@ export const ApplyForm = () => {
             {step === 3 && (
               <div className="space-y-6">
                 <div className="space-y-1">
-                  <h2 className="text-2xl tracking-tight">References &amp; documents</h2>
+                  <h2
+                    className="text-2xl tracking-tight outline-none"
+                    tabIndex={-1}
+                    data-step-heading
+                  >
+                    References &amp; documents
+                  </h2>
                   <p className="text-muted-foreground">
-                    Give us at least one person we may contact, and attach your supporting documents
-                    if you have them handy.
+                    Give us one person we may contact about you, then attach your documents. A photo
+                    taken with your phone is fine.
                   </p>
                 </div>
 
                 <div className="space-y-4">
+                  <h3 className="font-heading text-lg font-medium">Someone we may contact</h3>
                   {fields.map((fieldItem, index) => (
                     <div key={fieldItem.id} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
                       <FormField
-                        label={`Reference ${index + 1} name`}
+                        label={index === 0 ? 'Full name' : `Reference ${index + 1} full name`}
                         htmlFor={`ref-name-${index}`}
                         error={errors.references?.[index]?.name?.message}
                       >
                         <Input id={`ref-name-${index}`} {...register(`references.${index}.name`)} />
                       </FormField>
                       <FormField
-                        label="Phone"
+                        label="Their phone number"
                         htmlFor={`ref-phone-${index}`}
                         error={errors.references?.[index]?.phone?.message}
                       >
@@ -1051,7 +1267,9 @@ export const ApplyForm = () => {
                     </Button>
                   )}
                   {typeof errors.references?.message === 'string' && (
-                    <p className="text-xs text-destructive">{errors.references.message}</p>
+                    <p className="text-xs text-destructive" data-field-error>
+                      {errors.references.message}
+                    </p>
                   )}
                 </div>
 
@@ -1106,7 +1324,9 @@ export const ApplyForm = () => {
                   )}
                 />
                 {errors.consent?.message && (
-                  <p className="-mt-3 text-xs text-destructive">{errors.consent.message}</p>
+                  <p className="-mt-3 text-xs text-destructive" data-field-error>
+                    {errors.consent.message}
+                  </p>
                 )}
               </div>
             )}
@@ -1114,12 +1334,64 @@ export const ApplyForm = () => {
             {step === 4 && (
               <div className="space-y-6">
                 <div className="space-y-1">
-                  <h2 className="text-2xl tracking-tight">Review &amp; sign</h2>
+                  <h2
+                    className="text-2xl tracking-tight outline-none"
+                    tabIndex={-1}
+                    data-step-heading
+                  >
+                    Review &amp; sign
+                  </h2>
                   <p className="text-muted-foreground">
-                    Please read the Terms &amp; Conditions in full, then sign to complete your
+                    Check your details, read the Terms &amp; Conditions, then sign to complete your
                     application.
                   </p>
                 </div>
+
+                <dl className="grid gap-x-6 gap-y-3 rounded-xl bg-muted p-5 text-sm sm:grid-cols-2">
+                  {[
+                    {
+                      label: 'Loan',
+                      value: `${formatNad(toCents(watchedAmount))} over ${watchedTerm} month${
+                        watchedTerm > 1 ? 's' : ''
+                      }`,
+                      step: 0,
+                    },
+                    {
+                      label: 'Estimated total to repay',
+                      value: estimate ? formatNad(estimate.totalCents) : '—',
+                      step: 0,
+                    },
+                    {
+                      label: 'Applicant',
+                      value: `${getValues('firstName')} ${getValues('lastName')}`.trim() || '—',
+                      step: 1,
+                    },
+                    { label: 'Phone', value: getValues('phone') || '—', step: 1 },
+                    { label: 'Employer', value: getValues('employer') || '—', step: 2 },
+                    {
+                      label: 'Paid into',
+                      value:
+                        [getValues('bankAccount.bankName'), getValues('bankAccount.accountNumber')]
+                          .filter(Boolean)
+                          .join(' · ') || '—',
+                      step: 2,
+                    },
+                  ].map((row) => (
+                    <div key={row.label} className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <dt className="text-xs text-muted-foreground">{row.label}</dt>
+                        <dd className="truncate font-medium">{row.value}</dd>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => goTo(row.step)}
+                        className="shrink-0 text-xs font-medium text-primary hover:underline"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  ))}
+                </dl>
 
                 <div className="max-h-80 overflow-y-auto rounded-xl border bg-muted/20 p-6">
                   <TermsContent />
@@ -1143,7 +1415,9 @@ export const ApplyForm = () => {
                   )}
                 />
                 {errors.tcAccepted?.message && (
-                  <p className="-mt-3 text-xs text-destructive">{errors.tcAccepted.message}</p>
+                  <p className="-mt-3 text-xs text-destructive" data-field-error>
+                    {errors.tcAccepted.message}
+                  </p>
                 )}
 
                 <div className="space-y-2">
@@ -1159,7 +1433,9 @@ export const ApplyForm = () => {
                     )}
                   />
                   {errors.signature?.dataUrl?.message && (
-                    <p className="text-xs text-destructive">{errors.signature.dataUrl.message}</p>
+                    <p className="text-xs text-destructive" data-field-error>
+                      {errors.signature.dataUrl.message}
+                    </p>
                   )}
                 </div>
 
@@ -1181,19 +1457,23 @@ export const ApplyForm = () => {
                     )}
                   />
                   {errors.initials?.dataUrl?.message && (
-                    <p className="text-xs text-destructive">{errors.initials.dataUrl.message}</p>
+                    <p className="text-xs text-destructive" data-field-error>
+                      {errors.initials.dataUrl.message}
+                    </p>
                   )}
                 </div>
               </div>
             )}
 
-            <div className="mt-10 flex items-center justify-between">
+            <div className="mt-10 flex items-center justify-between gap-3 border-t pt-6">
               <Button type="button" variant="ghost" onClick={back} disabled={step === 0}>
                 <ChevronLeft /> Back
               </Button>
               {step < STEPS.length - 1 ? (
                 <Button type="button" onClick={next}>
-                  Continue <ChevronRight />
+                  <span className="sm:hidden">Continue</span>
+                  <span className="hidden sm:inline">Continue to {STEPS[step + 1]}</span>
+                  <ChevronRight />
                 </Button>
               ) : (
                 <Button type="submit" disabled={isSubmitting}>

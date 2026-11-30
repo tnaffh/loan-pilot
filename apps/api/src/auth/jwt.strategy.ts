@@ -2,7 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { UserStatus, type SessionUser } from '@loan-pilot/domain';
+import { TenantStatus, UserStatus, type SessionUser } from '@loan-pilot/domain';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildSessionUser, USER_SESSION_INCLUDE } from './session';
 import type { JwtPayload } from './auth.service';
@@ -25,7 +25,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   /**
    * Resolve the session from the DB on every request (the token only carries the
    * user id via `sub`). This keeps role, permissions, and disabled-status LIVE —
-   * a role's permission edit or a user being disabled takes effect immediately,
+   * a role's permission edit, a user being disabled or a lender being suspended
+   * takes effect immediately,
    * not when the 7-day token expires.
    */
   async validate(payload: JwtPayload): Promise<SessionUser> {
@@ -35,6 +36,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
 
     if (!user || user.status === UserStatus.Disabled) {
+      throw new UnauthorizedException();
+    }
+
+    // Suspending a lender ends its staff and client sessions on their next request.
+    if (user.tenant?.status === TenantStatus.Suspended) {
       throw new UnauthorizedException();
     }
 

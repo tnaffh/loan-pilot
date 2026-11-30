@@ -7,13 +7,19 @@ using the host's own PostgreSQL 16 and DigitalOcean Spaces for documents.
 ```
                         Plesk nginx :443 (Let's Encrypt)
 raccoonsfinance.com ─┐
-www.raccoonsfinance ─┴─▶ 127.0.0.1:3000  web        (marketing + apply)
-pilot.raccoonsfinance ──▶ 127.0.0.1:3001  dashboard  (lender portal)
+www.raccoonsfinance ─┤
+<slug>.raccoonsfin… ─┴─▶ 127.0.0.1:3000  web        (every lender's site, chosen by Host)
+pilot.raccoonsfinance ──▶ 127.0.0.1:3001  dashboard  (staff console + client portal)
 api.raccoonsfinance  ───▶ 127.0.0.1:4000  api        (NestJS)
                                             ├─ unix socket /var/run/postgresql → host PG 16
                                             ├─ DO Spaces sfo3 (10-min presigned URLs)
                                             └─ Resend (HTTPS out)
 ```
+
+This file is the runbook: deploy, roll back, back up. What each host and variable is for,
+how lender subdomains and custom domains are added, and Google sign-in are in
+[`docs/INFRASTRUCTURE.md`](../docs/INFRASTRUCTURE.md); the data model and migration rules are
+in [`docs/DATABASE.md`](../docs/DATABASE.md).
 
 ## Deploying
 
@@ -38,7 +44,7 @@ no toolchain, and no build-cache churn on a box that also serves 19 production v
 | Dumps | `/root/loanpilot-backups/`, 7 days local, mirrored to Spaces |
 | Database | host PostgreSQL 16, role + db `loanpilot`, socket `/var/run/postgresql` |
 | Documents | DO Spaces `raccoonsfinance-loanpilot` (sfo3, private), key `loanpilot-app` |
-| nginx | `deploy/nginx/*.conf` → `/var/www/vhosts/system/<host>/conf/vhost_nginx.conf` |
+| nginx | `deploy/nginx/*.conf` → `/var/www/vhosts/system/<host>/conf/vhost_nginx.conf`. `tenant-sites.conf` is for the wildcard subdomain and for any domain a lender brings |
 | Images | `ghcr.io/tnaffh/loan-pilot/{api,web,dashboard}:<git-sha>` |
 | Logs | `docker compose logs -f api`, capped at 3 × 10 MB per container |
 
@@ -157,6 +163,8 @@ periodically; a backup you have never restored is a hypothesis.
 - **`NEXT_PUBLIC_*` is baked at image build time.** Changing an API or site URL means
   rebuilding the web and dashboard images, not editing `.env`. The values live in
   `.github/workflows/deploy.yml`.
+- **nginx must forward the `Host` header to the web container** (`proxy_set_header Host
+  $host`). The web app picks the lender from it; without it every lender shows one site.
 - **Bind container ports to `127.0.0.1` only.** Docker publishes via `nat/PREROUTING` and
   filters in `DOCKER-USER`, bypassing the host's `INPUT` chain entirely — a `0.0.0.0`
   bind would put the API on the public internet past Plesk and past `INPUT DROP`. Verify

@@ -1,10 +1,18 @@
-import type { LoginInput, SessionUser, TenantBranding } from '@loan-pilot/domain';
+import type {
+  LoginInput,
+  PublicSite,
+  SessionUser,
+  SiteSignInMethods,
+  TenantBranding,
+} from '@loan-pilot/domain';
 
 /** Base URL of the API (includes the `/api` prefix). */
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
 export const TOKEN_STORAGE_KEY = 'lp_token';
 export const ACCENT_STORAGE_KEY = 'lp_accent';
+/** Slug of the lender whose sign-in page was last used on this device. */
+export const TENANT_STORAGE_KEY = 'lp_tenant';
 
 interface ValidationIssue {
   path: string;
@@ -26,6 +34,8 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   token?: string | null;
+  /** Lender slug for public, tenant-scoped routes (sent as `x-tenant`). */
+  tenant?: string | null;
 }
 
 export const apiFetch = async <T>(path: string, options: RequestOptions = {}): Promise<T> => {
@@ -35,6 +45,10 @@ export const apiFetch = async <T>(path: string, options: RequestOptions = {}): P
     headers.Authorization = `Bearer ${options.token}`;
   }
 
+  if (options.tenant) {
+    headers['x-tenant'] = options.tenant;
+  }
+
   const response = await fetch(`${API_URL}${path}`, {
     method: options.method ?? 'GET',
     headers,
@@ -42,7 +56,8 @@ export const apiFetch = async <T>(path: string, options: RequestOptions = {}): P
     cache: 'no-store',
   });
 
-  const data = await response.json().catch(() => null);
+  // 204 (e.g. a sign-in code request) carries no body to parse.
+  const data = response.status === 204 ? null : await response.json().catch(() => null);
 
   if (!response.ok) {
     const message = data && typeof data.message === 'string' ? data.message : response.statusText;
@@ -181,3 +196,34 @@ export const fetchReset = (token: string): Promise<{ email: string }> =>
 
 export const resetPassword = (token: string, password: string): Promise<LoginResponse> =>
   apiFetch<LoginResponse>('/auth/reset-password', { method: 'POST', body: { token, password } });
+
+// ----- lender branding + client sign-in (public) -----------------------------
+
+/** One lender's public branding, for the tenant-branded sign-in pages. */
+export const fetchPublicSite = (slug: string): Promise<PublicSite> =>
+  apiFetch<PublicSite>(`/public/sites/${encodeURIComponent(slug)}`);
+
+export const fetchSignInMethods = (): Promise<SiteSignInMethods> =>
+  apiFetch<SiteSignInMethods>('/public/sign-in-methods');
+
+/** Where a one-time sign-in code goes: exactly one of the two. */
+export type CodeDestination = { email: string } | { phone: string };
+
+/** Ask for a client sign-in code. Always resolves: the API never says whether the address is known. */
+export const requestSignInCode = (tenant: string, destination: CodeDestination): Promise<null> =>
+  apiFetch<null>('/auth/otp/request', { method: 'POST', body: destination, tenant });
+
+export const verifySignInCode = (
+  tenant: string,
+  destination: CodeDestination,
+  code: string,
+): Promise<LoginResponse> =>
+  apiFetch<LoginResponse>('/auth/otp/verify', {
+    method: 'POST',
+    body: { ...destination, code },
+    tenant,
+  });
+
+/** Where "Continue with Google" sends the browser; `tenant` lets clients of that lender in. */
+export const googleSignInUrl = (tenant?: string | null): string =>
+  `${API_URL}/auth/google${tenant ? `?tenant=${encodeURIComponent(tenant)}` : ''}`;

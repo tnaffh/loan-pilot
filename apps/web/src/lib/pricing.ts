@@ -4,11 +4,13 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
 export type { PricingConfig };
 
-/** Load the public pricing config. Returns null on any failure so callers can
+/** Load a lender's public pricing config. Returns null on any failure so callers can
  * fall back to a fee-less estimate rather than break the page. */
-export const fetchPricingConfig = async (): Promise<PricingConfig | null> => {
+export const fetchPricingConfig = async (tenant: string): Promise<PricingConfig | null> => {
   try {
-    const response = await fetch(`${API_URL}/applications/pricing`);
+    const response = await fetch(`${API_URL}/applications/pricing`, {
+      headers: { 'x-tenant': tenant },
+    });
 
     if (!response.ok) {
       return null;
