@@ -19,7 +19,16 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/page-header';
-import { StatCard } from '@/components/stat-card';
+import { StatStrip } from '@/components/stat-strip';
+import { EmptyState } from '@/components/empty-state';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { DataTable } from '@/components/data-table';
 import { ReconciliationCard } from '@/components/finance/reconciliation-card';
 import { FormField } from '@/components/form-field';
@@ -258,21 +267,24 @@ const expenseColumns = (label: string): ColumnDef<ExpenseRow | IncomeRow>[] => [
     id: 'period',
     header: 'Period',
     accessorKey: 'period',
-    cell: ({ row }) => row.original.period ?? '—',
+    cell: ({ row }) => <span className="text-muted-foreground">{row.original.period ?? '—'}</span>,
   },
   {
     id: 'date',
     header: 'Date',
     accessorKey: 'incurredAt',
-    cell: ({ row }) => formatDate(row.original.incurredAt),
+    cell: ({ row }) => (
+      <span className="whitespace-nowrap text-muted-foreground">
+        {formatDate(row.original.incurredAt)}
+      </span>
+    ),
   },
   {
     id: 'amount',
-    header: () => <div className="text-right">Amount</div>,
+    header: 'Amount',
     accessorKey: 'amount',
-    cell: ({ row }) => (
-      <div className="text-right tabular-nums">{formatNad(row.original.amount)}</div>
-    ),
+    meta: { align: 'right' },
+    cell: ({ row }) => <span className="font-medium">{formatNad(row.original.amount)}</span>,
   },
 ];
 
@@ -287,21 +299,24 @@ const capitalColumns: ColumnDef<InvestmentRow>[] = [
     id: 'period',
     header: 'Period',
     accessorKey: 'period',
-    cell: ({ row }) => row.original.period ?? '—',
+    cell: ({ row }) => <span className="text-muted-foreground">{row.original.period ?? '—'}</span>,
   },
   {
     id: 'date',
     header: 'Date',
     accessorKey: 'contributedAt',
-    cell: ({ row }) => formatDate(row.original.contributedAt),
+    cell: ({ row }) => (
+      <span className="whitespace-nowrap text-muted-foreground">
+        {formatDate(row.original.contributedAt)}
+      </span>
+    ),
   },
   {
     id: 'amount',
-    header: () => <div className="text-right">Amount</div>,
+    header: 'Amount',
     accessorKey: 'amount',
-    cell: ({ row }) => (
-      <div className="text-right tabular-nums">{formatNad(row.original.amount)}</div>
-    ),
+    meta: { align: 'right' },
+    cell: ({ row }) => <span className="font-medium">{formatNad(row.original.amount)}</span>,
   },
 ];
 
@@ -339,69 +354,82 @@ const FinancePage = () => {
     return null;
   }
 
+  const emptyFor = (kind: EntryKind, title: string, description: string) => (
+    <EmptyState
+      icon={Wallet}
+      title={title}
+      description={description}
+      action={
+        <Button size="sm" variant="outline" onClick={() => setEntry(kind)}>
+          <Plus /> Add {ENTRY_CONFIG[kind].title}
+        </Button>
+      }
+    />
+  );
+
   return (
     <div>
       <PageHeader
         title="Finance"
-        description="Income, expenses, capital and the cash available to lend"
+        description="Money in and out besides loans, and the cash you have available to lend."
         action={
-          admin ? (
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => setEntry('income')}>
-                <Plus className="size-4" /> Income
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setEntry('expense')}>
-                <Plus className="size-4" /> Expense
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setEntry('drawing')}>
-                <Plus className="size-4" /> Drawing
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setEntry('capital')}>
-                <Plus className="size-4" /> Capital
-              </Button>
-            </div>
-          ) : null
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button>
+                  <Plus /> Add entry
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => setEntry('income')}>
+                  <ArrowUpCircle /> Income
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setEntry('capital')}>
+                  <ArrowUpCircle /> Capital injection
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => setEntry('expense')}>
+                  <ArrowDownCircle /> Expense
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setEntry('drawing')}>
+                  <ArrowDownCircle /> Owner drawing
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         }
       />
 
       {lender ? (
-        <div className="mb-4">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard
-              label="Available balance"
-              value={formatNad(lender.availableBalance ?? 0)}
-              icon={Wallet}
-              tone={(lender.availableBalance ?? 0) >= 0 ? 'green' : 'red'}
-              hint="Cash available to lend"
-            />
-            <StatCard
-              label="Income + capital in"
-              value={formatNad((lender.income ?? 0) + (lender.invested ?? 0))}
-              icon={ArrowUpCircle}
-              tone="green"
-            />
-            <StatCard
-              label="Expenses"
-              value={formatNad(lender.expenses ?? 0)}
-              icon={ArrowDownCircle}
-              tone="amber"
-            />
-            <StatCard
-              label="Owner drawings"
-              value={formatNad(lender.drawings ?? 0)}
-              icon={ArrowDownCircle}
-            />
-          </div>
-          {admin ? (
-            <Button
-              variant="link"
-              size="sm"
-              className="mt-1 h-auto px-0 text-xs text-muted-foreground"
-              onClick={() => setEditingOpening(true)}
-            >
-              Opening balance: {formatNad(lender.openingBalance ?? 0)} — edit
-            </Button>
-          ) : null}
+        <div className="mb-5">
+          <StatStrip
+            items={[
+              {
+                label: 'Available to lend',
+                value: formatNad(lender.availableBalance ?? 0),
+                hint: `Opening balance ${formatNad(lender.openingBalance ?? 0)}`,
+                tone: (lender.availableBalance ?? 0) < 0 ? 'red' : 'default',
+              },
+              {
+                label: 'Income and capital in',
+                value: formatNad((lender.income ?? 0) + (lender.invested ?? 0)),
+              },
+              { label: 'Operating expenses', value: formatNad(lender.expenses ?? 0) },
+              { label: 'Owner drawings', value: formatNad(lender.drawings ?? 0) },
+            ]}
+          />
+          <Button
+            variant="link"
+            size="sm"
+            className="mt-1.5 h-auto px-0 text-xs text-muted-foreground"
+            onClick={() => setEditingOpening(true)}
+          >
+            Edit opening balance
+          </Button>
         </div>
       ) : null}
 
@@ -409,18 +437,25 @@ const FinancePage = () => {
         <Skeleton className="h-64 w-full rounded-xl" />
       ) : (
         <Tabs defaultValue="income">
-          <TabsList>
-            <TabsTrigger value="income">Income</TabsTrigger>
-            <TabsTrigger value="expenses">Expenses</TabsTrigger>
-            <TabsTrigger value="drawings">Drawings</TabsTrigger>
-            <TabsTrigger value="capital">Capital</TabsTrigger>
-            <TabsTrigger value="reconcile">Reconcile</TabsTrigger>
-          </TabsList>
+          <div className="overflow-x-auto">
+            <TabsList>
+              <TabsTrigger value="income">Income</TabsTrigger>
+              <TabsTrigger value="expenses">Expenses</TabsTrigger>
+              <TabsTrigger value="drawings">Drawings</TabsTrigger>
+              <TabsTrigger value="capital">Capital</TabsTrigger>
+              <TabsTrigger value="reconcile">Reconcile</TabsTrigger>
+            </TabsList>
+          </div>
           <TabsContent value="income" className="mt-4">
             <DataTable
               columns={expenseColumns('Category')}
               data={income ?? []}
               searchPlaceholder="Search income…"
+              emptyState={emptyFor(
+                'income',
+                'No other income recorded',
+                'Loan repayments are counted automatically. Record income from anything else here.',
+              )}
             />
           </TabsContent>
           <TabsContent value="expenses" className="mt-4">
@@ -428,6 +463,11 @@ const FinancePage = () => {
               columns={expenseColumns('Category')}
               data={operating}
               searchPlaceholder="Search expenses…"
+              emptyState={emptyFor(
+                'expense',
+                'No expenses recorded',
+                'Rent, salaries, bank charges and other running costs go here.',
+              )}
             />
           </TabsContent>
           <TabsContent value="drawings" className="mt-4">
@@ -435,6 +475,11 @@ const FinancePage = () => {
               columns={expenseColumns('Category')}
               data={drawings}
               searchPlaceholder="Search drawings…"
+              emptyState={emptyFor(
+                'drawing',
+                'No drawings recorded',
+                'Money the owners take out. It reduces cash, not profit.',
+              )}
             />
           </TabsContent>
           <TabsContent value="capital" className="mt-4">
@@ -442,6 +487,11 @@ const FinancePage = () => {
               columns={capitalColumns}
               data={capital ?? []}
               searchPlaceholder="Search capital…"
+              emptyState={emptyFor(
+                'capital',
+                'No capital recorded',
+                'Money the owners put in to lend out.',
+              )}
             />
           </TabsContent>
           <TabsContent value="reconcile" className="mt-4">

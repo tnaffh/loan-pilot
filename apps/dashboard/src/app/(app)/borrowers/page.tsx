@@ -1,11 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
-import { AlertTriangle, Eye, Loader2, Plus, Users, Wallet, FileText } from 'lucide-react';
+import { AlertTriangle, Loader2, Plus, Users } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
 import {
   EmploymentType,
@@ -15,7 +14,6 @@ import {
   type CreateBorrowerInput,
 } from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import {
   Sheet,
   SheetContent,
@@ -37,6 +35,7 @@ import { PageHeader } from '@/components/page-header';
 import { InitialsAvatar } from '@/components/initials-avatar';
 import { DataTable } from '@/components/data-table';
 import { StatStrip } from '@/components/stat-strip';
+import { EmptyState } from '@/components/empty-state';
 import { FormField } from '@/components/form-field';
 import { useCommand } from '@/components/command-provider';
 import { ApiError, apiFetch } from '@/lib/api';
@@ -57,80 +56,91 @@ const ACCOUNT_TYPES = ['Savings', 'Cheque', 'Transmission'];
 const isBorrowerField = (path: string): path is keyof CreateBorrowerInput =>
   path in createBorrowerSchema.shape;
 
-const baseColumns: ColumnDef<BorrowerRow>[] = [
+const columns: ColumnDef<BorrowerRow>[] = [
   {
     id: 'borrower',
     header: 'Borrower',
+    enableHiding: false,
     accessorFn: (row) => `${row.firstName} ${row.lastName} ${row.phone}`,
     cell: ({ row }) => (
       <div className="flex items-center gap-3">
         <InitialsAvatar name={`${row.original.firstName} ${row.original.lastName}`} />
-        <div>
+        <div className="min-w-0">
           <div className="font-medium">
             {row.original.firstName} {row.original.lastName}
           </div>
-          <div className="text-xs text-muted-foreground">{row.original.phone}</div>
+          <div className="text-xs whitespace-nowrap text-muted-foreground">
+            {row.original.phone}
+          </div>
         </div>
       </div>
     ),
   },
   {
-    id: 'id number',
+    id: 'id',
     header: 'ID number',
     accessorKey: 'idNumber',
+    meta: { label: 'ID number' },
     cell: ({ row }) => {
       const value = row.original.idNumber;
 
-      return (
-        <div className="flex items-center gap-2">
+      return isUnverifiedId(value) ? (
+        <span
+          className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-400"
+          title="Placeholder or invalid ID — needs cleanup"
+        >
+          <AlertTriangle className="size-3.5" />
           <span className="tabular-nums">{value}</span>
-          {isUnverifiedId(value) ? (
-            <Badge variant="destructive" title="Placeholder or invalid ID — needs cleanup">
-              <AlertTriangle />
-            </Badge>
-          ) : null}
-        </div>
+        </span>
+      ) : (
+        <span className="tabular-nums">{value}</span>
       );
     },
-  },
-  {
-    id: 'collexia',
-    header: 'Collexia no.',
-    accessorKey: 'collexiaClientNo',
-    cell: ({ row }) => (
-      <span className="text-muted-foreground">{row.original.collexiaClientNo ?? '—'}</span>
-    ),
   },
   {
     id: 'employer',
     header: 'Employer',
     accessorKey: 'employer',
     cell: ({ row }) => (
-      <div>
-        <div>{row.original.employer}</div>
+      <>
+        <div>{row.original.employer || '—'}</div>
         <div className="text-xs text-muted-foreground">{row.original.occupation}</div>
-      </div>
+      </>
     ),
   },
   {
     id: 'income',
-    header: () => <div className="text-right">Monthly income</div>,
+    header: 'Monthly income',
     accessorKey: 'monthlyIncome',
-    cell: ({ row }) => (
-      <div className="text-right tabular-nums">{formatNad(row.original.monthlyIncome)}</div>
-    ),
+    meta: { align: 'right', label: 'Monthly income' },
+    cell: ({ row }) => formatNad(row.original.monthlyIncome),
   },
   {
     id: 'loans',
-    header: () => <div className="text-right">Loans</div>,
+    header: 'Loans',
     accessorFn: (row) => row._count.loans,
-    cell: ({ row }) => <div className="text-right tabular-nums">{row.original._count.loans}</div>,
+    meta: { align: 'right' },
+    cell: ({ row }) => row.original._count.loans,
+  },
+  {
+    id: 'collexia',
+    header: 'Collexia no.',
+    accessorKey: 'collexiaClientNo',
+    meta: { label: 'Collexia no.' },
+    cell: ({ row }) => (
+      <span className="text-muted-foreground">{row.original.collexiaClientNo ?? '—'}</span>
+    ),
   },
   {
     id: 'since',
-    header: 'Since',
+    header: 'Client since',
     accessorKey: 'since',
-    cell: ({ row }) => formatDate(row.original.since),
+    meta: { label: 'Client since' },
+    cell: ({ row }) => (
+      <span className="whitespace-nowrap text-muted-foreground">
+        {formatDate(row.original.since)}
+      </span>
+    ),
   },
 ];
 
@@ -358,55 +368,29 @@ const NewBorrowerSheet = ({ onCreated }: { onCreated: () => void }) => {
 };
 
 const BorrowersPage = () => {
-  const router = useRouter();
   const command = useCommand();
   const { data, loading, error, refresh } = useApi<BorrowerRow[]>('/borrowers');
 
   const summary = useMemo(() => {
     const rows = data ?? [];
-    const loans = rows.reduce((sum, b) => sum + b._count.loans, 0);
     const withIncome = rows.filter((b) => b.monthlyIncome > 0);
     const avgIncome = withIncome.length
       ? Math.round(withIncome.reduce((s, b) => s + b.monthlyIncome, 0) / withIncome.length)
       : 0;
-    const withLoans = rows.filter((b) => b._count.loans > 0).length;
 
-    return { borrowers: rows.length, loans, avgIncome, withLoans };
+    return {
+      borrowers: rows.length,
+      avgIncome,
+      withLoans: rows.filter((b) => b._count.loans > 0).length,
+      toFix: rows.filter((b) => isUnverifiedId(b.idNumber)).length,
+    };
   }, [data]);
-
-  const columns = useMemo<ColumnDef<BorrowerRow>[]>(
-    () => [
-      ...baseColumns,
-      {
-        id: 'quickview',
-        header: () => <span className="sr-only">Quick view</span>,
-        enableHiding: false,
-        cell: ({ row }) => (
-          <div className="flex justify-end">
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-8"
-              title="Quick view"
-              onClick={(event) => {
-                event.stopPropagation();
-                command.openBorrowerQuickView(row.original.id);
-              }}
-            >
-              <Eye className="size-4" />
-            </Button>
-          </div>
-        ),
-      },
-    ],
-    [command],
-  );
 
   return (
     <div>
       <PageHeader
         title="Borrowers"
-        description="Everyone with a record at your branch"
+        description="Everyone with a record at your organisation."
         action={<NewBorrowerSheet onCreated={refresh} />}
       />
 
@@ -418,15 +402,28 @@ const BorrowersPage = () => {
         <DataTable
           columns={columns}
           data={data ?? []}
+          initiallyHidden={['collexia', 'since']}
           searchPlaceholder="Search name, ID or phone…"
-          onRowClick={(borrower) => router.push(`/borrowers/${borrower.id}`)}
+          onRowClick={(borrower) => command.openBorrowerQuickView(borrower.id)}
+          emptyState={
+            <EmptyState
+              icon={Users}
+              title="No borrowers yet"
+              description="Borrowers are added when an application is approved, or you can capture one yourself."
+            />
+          }
           summary={
             <StatStrip
               items={[
-                { label: 'Borrowers', value: String(summary.borrowers), icon: Users },
-                { label: 'Total loans', value: String(summary.loans), icon: FileText },
-                { label: 'Avg monthly income', value: formatNad(summary.avgIncome), icon: Wallet },
-                { label: 'With loans', value: String(summary.withLoans), icon: Users },
+                { label: 'Borrowers', value: String(summary.borrowers) },
+                { label: 'With a loan', value: String(summary.withLoans) },
+                { label: 'Average monthly income', value: formatNad(summary.avgIncome) },
+                {
+                  label: 'IDs to fix',
+                  value: String(summary.toFix),
+                  hint: summary.toFix > 0 ? 'Placeholder or invalid ID numbers' : 'All verified',
+                  tone: summary.toFix > 0 ? 'amber' : 'default',
+                },
               ]}
             />
           }

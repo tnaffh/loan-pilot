@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
 import type { Prisma, User } from '@prisma/client';
 import {
+  TenantStatus,
   UserRole,
   UserStatus,
   type AcceptInviteInput,
@@ -20,6 +21,9 @@ import { buildSessionUser, USER_SESSION_INCLUDE, type UserForSession } from './s
 
 const BCRYPT_ROUNDS = 10;
 const RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+export const SUSPENDED_MESSAGE =
+  'This organisation’s account is suspended. Contact LoanPilot support.';
 
 export interface JwtPayload {
   sub: string;
@@ -80,17 +84,31 @@ export class AuthService {
       throw new UnauthorizedException('This account has been disabled');
     }
 
+    if (user.tenant?.status === TenantStatus.Suspended) {
+      throw new UnauthorizedException(SUSPENDED_MESSAGE);
+    }
+
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
 
     return this.issue(user);
   }
 
   /**
-   * Staff Google sign-in: invite-only + domain-locked. (The `flow` argument is
-   * the seam for a future borrower flow that auto-provisions accounts.)
+   * Staff Google sign-in: invite-only, and domain-locked when
+   * `OAUTH_ALLOWED_DOMAINS` is set. A Google account that is not a staff user
+   * returns `not_invited`; the controller then tries it as a client of the
+   * lender whose sign-in page started the flow.
    */
-  async handleOAuth(profile: OAuthProfile, flow: 'staff' = 'staff'): Promise<OAuthResult> {
-    void flow;
+  async handleOAuth(profile: OAuthProfile): Promise<OAuthResult> {
+    const user = await this.prisma.user.findUnique({
+      where: { email: profile.email },
+      include: USER_SESSION_INCLUDE,
+    });
+
+    if (!user) {
+      return { ok: false, error: 'not_invited' };
+    }
+
     const allowed = (this.config.get<string>('OAUTH_ALLOWED_DOMAINS') ?? '')
       .split(',')
       .map((domain) => domain.trim().toLowerCase())
@@ -101,17 +119,12 @@ export class AuthService {
       return { ok: false, error: 'domain_not_allowed' };
     }
 
-    const user = await this.prisma.user.findUnique({
-      where: { email: profile.email },
-      include: USER_SESSION_INCLUDE,
-    });
-
-    if (!user) {
-      return { ok: false, error: 'not_invited' };
-    }
-
     if (user.status === UserStatus.Disabled) {
       return { ok: false, error: 'account_disabled' };
+    }
+
+    if (user.tenant?.status === TenantStatus.Suspended) {
+      return { ok: false, error: 'tenant_suspended' };
     }
 
     await this.prisma.authAccount.upsert({

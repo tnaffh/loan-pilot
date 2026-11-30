@@ -2,10 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
-import { Copy, Loader2, Mail, Plus, Trash2 } from 'lucide-react';
+import { Copy, Loader2, Mail, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
 import { UserRole, UserStatus, isPlatform } from '@loan-pilot/domain';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   AlertDialog,
@@ -32,6 +31,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/page-header';
@@ -314,6 +320,7 @@ const UsersPage = () => {
       {
         id: 'user',
         header: 'User',
+        enableHiding: false,
         accessorFn: (row) => `${row.name} ${row.email}`,
         cell: ({ row }) => (
           <div className="flex items-center gap-3">
@@ -329,11 +336,8 @@ const UsersPage = () => {
         id: 'role',
         header: 'Role',
         accessorFn: (row) => row.roleName ?? ROLE_LABELS[row.role] ?? row.role,
-        cell: ({ row }) => (
-          <Badge variant="outline">
-            {row.original.roleName ?? ROLE_LABELS[row.original.role] ?? row.original.role}
-          </Badge>
-        ),
+        cell: ({ row }) =>
+          row.original.roleName ?? ROLE_LABELS[row.original.role] ?? row.original.role,
       },
       {
         id: 'status',
@@ -342,66 +346,80 @@ const UsersPage = () => {
         cell: ({ row }) => <StatusBadge value={row.original.status} />,
       },
       {
-        id: 'signin',
-        header: 'Sign-in',
-        cell: ({ row }) => (
-          <div className="flex flex-wrap gap-1">
-            {row.original.hasPassword ? (
-              <Badge variant="outline" className="text-xs">
-                Password
-              </Badge>
-            ) : null}
-            {row.original.providers.map((provider) => (
-              <Badge key={provider} variant="outline" className="text-xs capitalize">
-                {provider}
-              </Badge>
-            ))}
-          </div>
-        ),
-      },
-      {
         id: 'lastLogin',
         header: 'Last sign-in',
         accessorKey: 'lastLoginAt',
-        cell: ({ row }) => (
-          <span className="text-muted-foreground">{formatDate(row.original.lastLoginAt)}</span>
-        ),
+        meta: { label: 'Last sign-in' },
+        cell: ({ row }) => {
+          const methods = [
+            ...(row.original.hasPassword ? ['password'] : []),
+            ...row.original.providers,
+          ];
+
+          return (
+            <>
+              <div className="whitespace-nowrap">
+                {row.original.lastLoginAt ? formatDate(row.original.lastLoginAt) : 'Never'}
+              </div>
+              {methods.length > 0 ? (
+                <div className="text-xs text-muted-foreground capitalize">
+                  {methods.join(' · ')}
+                </div>
+              ) : null}
+            </>
+          );
+        },
       },
       {
         id: 'actions',
-        header: () => <div className="text-right">Actions</div>,
+        header: () => <span className="sr-only">Actions</span>,
         enableHiding: false,
-        cell: ({ row }) => (
-          <div className="flex justify-end gap-1">
-            {row.original.status === UserStatus.Invited ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                title="Resend invitation"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  resend(row.original);
-                }}
-              >
-                <Mail className="size-4" />
-              </Button>
-            ) : null}
-            {row.original.id !== user?.id ? (
-              <Button
-                size="icon"
-                variant="ghost"
-                className="size-8 text-destructive"
-                title="Remove user"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setRemoving(row.original);
-                }}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            ) : null}
-          </div>
-        ),
+        enableSorting: false,
+        meta: { align: 'right' },
+        cell: ({ row }) => {
+          const invited = row.original.status === UserStatus.Invited;
+          const removable = row.original.id !== user?.id;
+
+          if (!invited && !removable) return null;
+
+          return (
+            <div onClick={(event) => event.stopPropagation()} className="inline-flex">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Actions for ${row.original.name}`}
+                    >
+                      <MoreHorizontal />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onClick={() => setEditing(row.original)}>
+                      <Pencil /> Edit
+                    </DropdownMenuItem>
+                    {invited ? (
+                      <DropdownMenuItem onClick={() => resend(row.original)}>
+                        <Mail /> Resend invitation
+                      </DropdownMenuItem>
+                    ) : null}
+                    {removable ? (
+                      <DropdownMenuItem
+                        variant="destructive"
+                        onClick={() => setRemoving(row.original)}
+                      >
+                        <Trash2 /> Remove user
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          );
+        },
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -412,7 +430,7 @@ const UsersPage = () => {
     <div>
       <PageHeader
         title="Users"
-        description="Invite teammates and manage their roles and access"
+        description="Who can sign in, and what each person is allowed to do."
         action={
           <InviteSheet
             platformActor={platformActor}

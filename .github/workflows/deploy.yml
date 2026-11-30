@@ -41,7 +41,6 @@ env:
   REMOTE_DIR: /root/loanpilot
   IMAGE_REPO: ghcr.io/${{ github.repository }}
   API_URL: https://api.raccoonsfinance.com/api
-  SITE_URL: https://raccoonsfinance.com
   DASHBOARD_URL: https://pilot.raccoonsfinance.com
 
 jobs:
@@ -93,9 +92,10 @@ jobs:
             build_args: ''
           - app: web
             dockerfile: apps/web/Dockerfile
+            # No site URL: one web image serves every lender, and each site's own
+            # address comes from the API at request time.
             build_args: |
               NEXT_PUBLIC_API_URL=https://api.raccoonsfinance.com/api
-              NEXT_PUBLIC_SITE_URL=https://raccoonsfinance.com
           - app: dashboard
             dockerfile: apps/dashboard/Dockerfile
             build_args: |

@@ -31,7 +31,9 @@ export const FormField = ({
     </Label>
     {children}
     {error ? (
-      <p className="text-xs text-destructive">{error}</p>
+      <p className="text-xs text-destructive" data-field-error role="alert">
+        {error}
+      </p>
     ) : description ? (
       <p className="text-xs text-muted-foreground">{description}</p>
     ) : null}

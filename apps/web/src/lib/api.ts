@@ -27,13 +27,19 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Every public call names the lender it is for in `x-tenant`: the API serves
+ * all lenders from one origin, and the site's host is what decides which one.
+ */
+
 /** Submit a loan application to the API. Throws ApiError on validation/server errors. */
 export const submitApplication = async (
+  tenant: string,
   input: CreateApplicationInput,
 ): Promise<ApplicationResult> => {
   const response = await fetch(`${API_URL}/applications`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-tenant': tenant },
     body: JSON.stringify(input),
   });
 
@@ -55,6 +61,7 @@ export const submitApplication = async (
  * application is created, so it carries the new application id.
  */
 export const uploadApplicationDocument = async (
+  tenant: string,
   applicationId: string,
   kind: string,
   file: File,
@@ -66,6 +73,7 @@ export const uploadApplicationDocument = async (
 
   const response = await fetch(`${API_URL}/applications/${applicationId}/documents`, {
     method: 'POST',
+    headers: { 'x-tenant': tenant },
     body: form,
   });
 

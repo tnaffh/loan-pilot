@@ -1,5 +1,5 @@
 import { BadRequestException, type PipeTransform } from '@nestjs/common';
-import { ZodError, type ZodSchema } from 'zod';
+import { ZodError, type ZodType, type ZodTypeDef } from 'zod';
 
 /**
  * Validates and parses an incoming payload against a Zod schema, returning the
@@ -7,7 +7,9 @@ import { ZodError, type ZodSchema } from 'zod';
  * the API and the web forms enforce identical rules.
  */
 export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
-  constructor(private readonly schema: ZodSchema<T>) {}
+  // Input is `unknown`: schemas with defaults or transforms parse to a
+  // different shape than they accept.
+  constructor(private readonly schema: ZodType<T, ZodTypeDef, unknown>) {}
 
   transform(value: unknown): T {
     try {

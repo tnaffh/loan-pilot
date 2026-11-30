@@ -15,6 +15,7 @@ import { ConfigService } from '@nestjs/config';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import {
+  TenantStatus,
   acceptInviteSchema,
   changePasswordSchema,
   forgotPasswordSchema,
@@ -47,6 +48,7 @@ export class AuthController {
     private readonly otp: OtpService,
     private readonly tenants: TenantsService,
     private readonly config: ConfigService,
+    private readonly googleGuard: GoogleAuthGuard,
   ) {}
 
   @Post('login')
@@ -55,9 +57,10 @@ export class AuthController {
     return this.auth.login(body);
   }
 
-  // ----- borrower SMS-code sign-in (mobile app) -----------------------------
-  // Public; the tenant comes from x-tenant. Per-number limits live in
-  // OtpService; the per-IP throttle below blunts spraying many numbers.
+  // ----- borrower one-time-code sign-in -------------------------------------
+  // By SMS (mobile app) or email (web portal). Public; the tenant comes from
+  // x-tenant. Per-destination limits live in OtpService; the per-IP throttle
+  // below blunts spraying many numbers or addresses.
 
   @Post('otp/request')
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -69,7 +72,11 @@ export class AuthController {
   ): Promise<void> {
     const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
 
-    await this.otp.request(tenant, body.phone);
+    if (body.email) {
+      await this.otp.requestByEmail(tenant, body.email);
+    } else if (body.phone) {
+      await this.otp.request(tenant, body.phone);
+    }
   }
 
   @Post('otp/verify')
@@ -82,7 +89,9 @@ export class AuthController {
   ): Promise<LoginResponse> {
     const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
 
-    return this.otp.verify(tenant.id, body.phone, body.code);
+    return body.email
+      ? this.otp.verifyByEmail(tenant.id, body.email, body.code)
+      : this.otp.verify(tenant.id, body.phone ?? '', body.code);
   }
 
   @Get('me')
@@ -106,19 +115,57 @@ export class AuthController {
     @Res() res: Response,
   ): Promise<void> {
     const dashboard = this.dashboardUrl();
+    const state = this.googleGuard.readState(req);
+    const tenantQuery = state?.tenant ? `&tenant=${encodeURIComponent(state.tenant)}` : '';
+    const fail = (error: string): void =>
+      res.redirect(`${dashboard}/login?error=${error}${tenantQuery}`);
+    // The token travels in the URL fragment, which browsers never send to a
+    // server: it stays out of nginx logs and Referer headers.
+    const succeed = (token: string): void =>
+      res.redirect(`${dashboard}/auth/callback#token=${token}`);
 
-    if (!req.user) {
-      res.redirect(`${dashboard}/login?error=oauth`);
+    if (!req.user || !state) {
+      fail('oauth');
 
       return;
     }
 
-    const result = await this.auth.handleOAuth(req.user);
+    const staff = await this.auth.handleOAuth(req.user);
 
-    if (result.ok) {
-      res.redirect(`${dashboard}/auth/callback?token=${result.token}`);
+    if (staff.ok) {
+      succeed(staff.token);
+
+      return;
+    }
+
+    // Not a staff account: try the Google address as a client of the lender
+    // whose sign-in page started the flow.
+    if (staff.error !== 'not_invited' || !state.tenant) {
+      fail(staff.error);
+
+      return;
+    }
+
+    if (!req.user.emailVerified) {
+      fail('email_unverified');
+
+      return;
+    }
+
+    const tenant = await this.tenants.findBySlug(state.tenant);
+
+    if (!tenant || tenant.status === TenantStatus.Suspended) {
+      fail('tenant_suspended');
+
+      return;
+    }
+
+    const client = await this.otp.signInVerifiedEmail(tenant.id, req.user.email);
+
+    if (client) {
+      succeed(client.accessToken);
     } else {
-      res.redirect(`${dashboard}/login?error=${result.error}`);
+      fail('not_a_client');
     }
   }
 

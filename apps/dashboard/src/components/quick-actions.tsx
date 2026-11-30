@@ -1,41 +1,51 @@
 'use client';
 
-import { Banknote, FilePlus2, Wallet } from 'lucide-react';
+import { Banknote, FilePlus2, Plus, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Kbd } from '@/components/ui/kbd';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useCommand } from '@/components/command-provider';
 
-/** Topbar cluster of primary lifecycle actions, each with its keyboard hint. */
+/**
+ * The topbar's single "New" menu: the three things a lender starts from
+ * anywhere, each with its bare-key shortcut (n / a / p, handled globally by
+ * the command provider).
+ */
 export const QuickActions = () => {
   const command = useCommand();
 
   return (
-    <div className="flex items-center gap-1.5">
-      <Button size="sm" onClick={() => command.openNewLoan()} title="Disburse a loan (n)">
-        <Banknote />
-        <span className="hidden md:inline">New loan</span>
-        <Kbd className="hidden md:inline-flex">n</Kbd>
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => command.openNewApplication()}
-        title="New application (a)"
-      >
-        <FilePlus2 />
-        <span className="hidden lg:inline">Application</span>
-        <Kbd className="hidden lg:inline-flex">a</Kbd>
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        onClick={() => command.openRecordPayment()}
-        title="Record a payment (p)"
-      >
-        <Wallet />
-        <span className="hidden lg:inline">Payment</span>
-        <Kbd className="hidden lg:inline-flex">p</Kbd>
-      </Button>
-    </div>
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button size="sm" className="h-8">
+            <Plus />
+            New
+          </Button>
+        }
+      />
+      <DropdownMenuContent align="end" className="w-52">
+        <DropdownMenuGroup>
+          <DropdownMenuItem onClick={() => command.openNewLoan()}>
+            <Banknote /> Loan
+            <DropdownMenuShortcut>N</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => command.openNewApplication()}>
+            <FilePlus2 /> Application
+            <DropdownMenuShortcut>A</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => command.openRecordPayment()}>
+            <Wallet /> Payment
+            <DropdownMenuShortcut>P</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 };

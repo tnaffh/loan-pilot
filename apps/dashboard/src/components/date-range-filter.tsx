@@ -49,7 +49,7 @@ export const DateRangeFilter = ({ value, onChange, className }: DateRangeFilterP
               type="button"
               variant="outline"
               size="sm"
-              className={cn(!value.from && 'text-muted-foreground')}
+              className={cn('h-9', !value.from && 'text-muted-foreground')}
             >
               <CalendarRange className="size-4" />
               {label}

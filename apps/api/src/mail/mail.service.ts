@@ -43,6 +43,20 @@ export class MailService {
     );
   }
 
+  /** A borrower's one-time sign-in code for their lender's client portal. */
+  async sendSignInCode(email: string, lenderName: string, code: string): Promise<void> {
+    if (!this.client) {
+      // Development has no mail key: the code is how a developer signs in.
+      this.logger.log(`Sign-in code for ${email}: ${code}`);
+    }
+
+    await this.send(
+      email,
+      `${code} is your ${lenderName} sign-in code`,
+      this.codeTemplate(lenderName, code),
+    );
+  }
+
   async sendPasswordReset(email: string, name: string, resetUrl: string): Promise<void> {
     await this.send(
       email,
@@ -144,6 +158,30 @@ export class MailService {
       // Don't fail the request — the caller surfaces the link as a fallback.
       this.logger.error(`Resend failed for ${to}: ${error.message}`);
     }
+  }
+
+  private codeTemplate(lenderName: string, code: string): string {
+    const safeName = lenderName.replace(/[<>&"]/g, '');
+
+    return `<!doctype html>
+<html>
+  <body style="margin:0;background:#f7f6f3;font-family:Arial,Helvetica,sans-serif;color:#16191c;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:32px 0;">
+      <tr><td align="center">
+        <table role="presentation" width="480" cellpadding="0" cellspacing="0"
+               style="background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #ececec;">
+          <tr><td style="padding:28px;">
+            <p style="margin:0 0 6px;font-size:13px;color:#8a9099;">${safeName}</p>
+            <h1 style="margin:0 0 12px;font-size:20px;">Your sign-in code</h1>
+            <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#3a3f45;">Enter this code to open your client portal.</p>
+            <p style="margin:0;font-size:32px;font-weight:700;letter-spacing:8px;">${code}</p>
+            <p style="margin:24px 0 0;font-size:12px;color:#8a9099;">It expires in 5 minutes. Never share it with anyone. If you did not ask for it, you can ignore this email.</p>
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`;
   }
 
   private template(parts: {

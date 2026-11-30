@@ -1,32 +1,33 @@
 'use client';
 
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { ArrowRight, CheckCircle2, Circle, Download, Inbox } from 'lucide-react';
 import {
-  AlertTriangle,
-  ArrowDownCircle,
-  Banknote,
-  Building2,
-  Download,
-  FileText,
-  Inbox,
-  PiggyBank,
-  TrendingUp,
-  Users,
-  Wallet,
-} from 'lucide-react';
-import { CollexiaStatus, LoanStatus, can, formatNad, fromCents } from '@loan-pilot/domain';
+  CollexiaStatus,
+  LoanStatus,
+  TenantStatus,
+  can,
+  formatNad,
+  fromCents,
+  type TenantRow,
+} from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { StatCard } from '@/components/stat-card';
-import { Badge } from '@/components/ui/badge';
 import { StatusBadge } from '@/components/status-badge';
-import { TypeChip } from '@/components/type-chip';
 import { InitialsAvatar } from '@/components/initials-avatar';
 import { CashFlowChart } from '@/components/charts/cash-flow-chart';
-import { StatusDonut } from '@/components/charts/status-donut';
-import { ExpenseBar } from '@/components/charts/expense-bar';
+import { UpcomingChart, type UpcomingWeek } from '@/components/charts/upcoming-chart';
+import { Breakdown, type BreakdownRow } from '@/components/overview/breakdown';
+import { KpiTile } from '@/components/overview/kpi-tile';
 import { BorrowerHome } from '@/components/borrower/home';
 import { useCommand } from '@/components/command-provider';
 import { useAuth } from '@/lib/auth-context';
@@ -34,7 +35,28 @@ import { useApi } from '@/lib/use-api';
 import { downloadCsv } from '@/lib/csv';
 import { useTenantBranding } from '@/lib/tenant-theme';
 import { formatDate } from '@/lib/format';
-import type { ApplicationRow, LenderSeries, LoanRow, OverviewStats } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import type {
+  ApplicationRow,
+  LenderSeries,
+  LoanRow,
+  MonthlyPoint,
+  OverviewStats,
+} from '@/lib/types';
+
+type LenderStats = Extract<OverviewStats, { kind: 'lender' }>;
+
+interface AgeingBucket {
+  key: string;
+  label: string;
+  loans: number;
+  balance: number;
+}
+
+interface LenderPortfolio {
+  ageing: AgeingBucket[];
+  upcoming: UpcomingWeek[];
+}
 
 const greeting = (): string => {
   const hour = new Date().getHours();
@@ -46,81 +68,256 @@ const greeting = (): string => {
   return 'Good evening';
 };
 
-const StatGrid = ({ children }: { children: React.ReactNode }) => (
-  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">{children}</div>
-);
+const plural = (count: number, one: string, many = `${one}s`): string =>
+  `${count} ${count === 1 ? one : many}`;
 
-const LoadingState = () => (
-  <StatGrid>
+// Ordered by severity: the later the band, the darker and redder.
+const AGEING_TONES: Record<string, string> = {
+  current: 'bg-emerald-500',
+  '1-30': 'bg-amber-400',
+  '31-60': 'bg-orange-500',
+  '61-90': 'bg-red-500',
+  '90+': 'bg-red-800 dark:bg-red-700',
+};
+
+const STATUS_ROWS: { status: string; label: string; tone: string }[] = [
+  { status: LoanStatus.Active, label: 'Active', tone: 'bg-emerald-500' },
+  { status: LoanStatus.PartlyPaid, label: 'Partly paid', tone: 'bg-amber-400' },
+  { status: LoanStatus.Arrears, label: 'In arrears', tone: 'bg-red-500' },
+  { status: LoanStatus.Settled, label: 'Settled', tone: 'bg-slate-400' },
+  { status: LoanStatus.WrittenOff, label: 'Written off', tone: 'bg-slate-700 dark:bg-slate-500' },
+  { status: LoanStatus.Cancelled, label: 'Cancelled', tone: 'bg-slate-300 dark:bg-slate-600' },
+];
+
+const RANGES = [
+  { id: '6m', label: '6 months', months: 6 },
+  { id: '12m', label: '12 months', months: 12 },
+  { id: 'all', label: 'All', months: Number.POSITIVE_INFINITY },
+] as const;
+
+type RangeId = (typeof RANGES)[number]['id'];
+
+/** Whole days since a date; 0 when it is today, in the future or unknown. */
+const daysPast = (iso: string | null): number =>
+  iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)) : 0;
+
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/**
+ * A continuous run of months ending this month, with quiet months as zeros —
+ * the API only returns months that had activity, and a time axis with gaps
+ * misreads as steady trading.
+ */
+const fillMonths = (points: MonthlyPoint[], months: number): MonthlyPoint[] => {
+  const byMonth = new Map(points.map((point) => [point.month, point]));
+  const now = new Date();
+  const first = points[0]?.month;
+  const span = Number.isFinite(months)
+    ? months
+    : first
+      ? (now.getFullYear() - Number(first.slice(0, 4))) * 12 +
+        (now.getMonth() + 1 - Number(first.slice(5, 7))) +
+        1
+      : 0;
+
+  return Array.from({ length: Math.max(0, span) }, (_, index) => {
+    const date = new Date(now.getFullYear(), now.getMonth() - (span - 1 - index), 1);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+
+    return (
+      byMonth.get(key) ?? {
+        month: key,
+        label: `${MONTH_NAMES[date.getMonth()] ?? ''} ${date.getFullYear()}`,
+        disbursed: 0,
+        collected: 0,
+        expenses: 0,
+      }
+    );
+  });
+};
+
+const KpiSkeletons = () => (
+  <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
     {[0, 1, 2, 3].map((index) => (
-      <Skeleton key={index} className="h-[120px] w-full rounded-xl" />
+      <Skeleton key={index} className="h-[112px] w-full rounded-xl" />
     ))}
-  </StatGrid>
+  </div>
 );
 
-const LenderOverview = ({ stats }: { stats: Extract<OverviewStats, { kind: 'lender' }> }) => {
-  const router = useRouter();
+/** A row in a compact "figure: amount" list. */
+const Line = ({ label, value, strong }: { label: string; value: string; strong?: boolean }) => (
+  <div className="flex items-baseline justify-between gap-4 py-2 text-sm">
+    <dt className="text-muted-foreground">{label}</dt>
+    <dd className={cn('tabular-nums', strong ? 'font-semibold' : 'font-medium')}>{value}</dd>
+  </div>
+);
+
+const SETUP_STEPS = [
+  {
+    href: '/settings?section=business',
+    title: 'Add your business details',
+    body: 'Licence number, address and contacts appear on agreements and your website.',
+  },
+  {
+    href: '/settings?section=plans',
+    title: 'Check your rates and fees',
+    body: 'A standard 30% plan is ready. Adjust it or add your own.',
+  },
+  {
+    href: '/settings?section=website',
+    title: 'Choose your website design',
+    body: 'Your public site is already live. Pick a look and share the link.',
+  },
+  {
+    href: '/users',
+    title: 'Invite your team',
+    body: 'Give colleagues their own sign-in and decide what each can do.',
+  },
+];
+
+/** Shown while a lender has no clients and no loans: where to begin. */
+const GettingStarted = () => (
+  <Card>
+    <CardHeader>
+      <CardTitle>Get set up</CardTitle>
+      <CardDescription>
+        Four things to do before your first application. Each takes a few minutes.
+      </CardDescription>
+    </CardHeader>
+    <CardContent className="grid gap-3 sm:grid-cols-2">
+      {SETUP_STEPS.map((step, index) => (
+        <Link
+          key={step.href}
+          href={step.href}
+          className="group flex gap-3 rounded-lg border p-4 transition-colors hover:border-foreground/25 hover:bg-muted/30"
+        >
+          <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">
+            {index + 1}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1 text-sm font-medium">
+              {step.title}
+              <ArrowRight className="size-3.5 opacity-0 transition-opacity group-hover:opacity-100" />
+            </span>
+            <span className="mt-0.5 block text-sm text-muted-foreground">{step.body}</span>
+          </span>
+        </Link>
+      ))}
+    </CardContent>
+  </Card>
+);
+
+type AttentionTab = 'overdue' | 'payout' | 'collexia';
+
+const LenderOverview = ({ stats }: { stats: LenderStats }) => {
   const command = useCommand();
   const { user } = useAuth();
-  const admin = Boolean(user && can(user, 'finance:read'));
+  const finance = Boolean(user && can(user, 'finance:read'));
+  const charts = Boolean(user && can(user, 'reports:read'));
   const branding = useTenantBranding();
   const { data: loans } = useApi<LoanRow[]>('/loans');
   const { data: applications } = useApi<ApplicationRow[]>('/applications');
-  const { data: series } = useApi<LenderSeries>('/stats/series');
+  const { data: series } = useApi<LenderSeries>(charts ? '/stats/series' : null);
+  const { data: portfolio } = useApi<LenderPortfolio>(charts ? '/stats/portfolio' : null);
+  const [range, setRange] = useState<RangeId>('12m');
+  const [tab, setTab] = useState<AttentionTab | null>(null);
 
   const firstName = user?.name.split(' ')[0] ?? 'there';
-  const today = formatDate(new Date().toISOString());
-
-  const needsAttention = (loans ?? [])
-    .filter((loan) => loan.status === LoanStatus.Active || loan.status === LoanStatus.Arrears)
-    .sort((a, b) => {
-      if (a.status !== b.status) {
-        return a.status === LoanStatus.Arrears ? -1 : 1;
-      }
-
-      return (a.nextDueAt ?? '').localeCompare(b.nextDueAt ?? '');
-    })
-    .slice(0, 5);
 
   const isOpen = (loan: LoanRow): boolean =>
     loan.status === LoanStatus.Active ||
     loan.status === LoanStatus.Arrears ||
     loan.status === LoanStatus.PartlyPaid;
-  // Approved but funds not yet released.
-  const awaitingDisbursement = (loans ?? []).filter((loan) => isOpen(loan) && !loan.fundsReleased);
-  // Disbursed but not yet loaded on Collexia (or marked manual).
-  const awaitingCollexia = (loans ?? []).filter(
-    (loan) => isOpen(loan) && loan.fundsReleased && loan.collexiaStatus === CollexiaStatus.Pending,
-  );
 
-  const latestApplications = (applications ?? []).slice(0, 4);
+  const attention = useMemo(() => {
+    const open = (loans ?? []).filter(isOpen);
 
-  const reminderList = (items: LoanRow[], empty: string) =>
-    items.length === 0 ? (
-      <p className="px-4 py-6 text-sm text-muted-foreground">{empty}</p>
-    ) : (
-      <ul>
-        {items.slice(0, 6).map((loan) => (
-          <li key={loan.id}>
-            <button
-              type="button"
-              onClick={() => command.openLoanQuickView(loan.id)}
-              className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted"
-            >
-              <InitialsAvatar name={`${loan.borrower.firstName} ${loan.borrower.lastName}`} />
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">
-                  {loan.borrower.firstName} {loan.borrower.lastName}
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <TypeChip type={loan.type} /> {formatNad(loan.principal)}
-                </div>
-              </div>
-            </button>
-          </li>
-        ))}
-      </ul>
-    );
+    return {
+      // The same rule the arrears figure uses: money owing and a due date in
+      // the past, whatever status is stored on the loan.
+      overdue: open
+        .filter((loan) => loan.balance > 0 && daysPast(loan.nextDueAt) > 0)
+        .sort((a, b) => daysPast(b.nextDueAt) - daysPast(a.nextDueAt)),
+      // Approved but the money has not gone out yet.
+      payout: open.filter((loan) => !loan.fundsReleased),
+      // Paid out but not yet loaded for debit-order collection.
+      collexia: open.filter(
+        (loan) => loan.fundsReleased && loan.collexiaStatus === CollexiaStatus.Pending,
+      ),
+    };
+  }, [loans]);
+
+  const tabs: { id: AttentionTab; label: string; empty: string }[] = [
+    { id: 'overdue', label: 'Overdue', empty: 'No loans are overdue.' },
+    { id: 'payout', label: 'To pay out', empty: 'Every approved loan has been paid out.' },
+    { id: 'collexia', label: 'To load on Collexia', empty: 'Nothing is waiting to be loaded.' },
+  ];
+  // Open on the first list that has something in it.
+  const activeTab = tab ?? tabs.find((entry) => attention[entry.id].length > 0)?.id ?? 'overdue';
+  const activeList = attention[activeTab];
+
+  const monthly = useMemo(() => {
+    const all = series?.monthly ?? [];
+
+    if (all.length === 0) {
+      return [];
+    }
+
+    return fillMonths(all, RANGES.find((entry) => entry.id === range)?.months ?? 12);
+  }, [series, range]);
+
+  const thisMonthKey = new Date().toISOString().slice(0, 7);
+  const allMonths = series?.monthly ?? [];
+  const thisMonth = allMonths.find((point) => point.month === thisMonthKey);
+  const lastMonth = allMonths.filter((point) => point.month < thisMonthKey).at(-1);
+  const collectedNow = thisMonth?.collected ?? 0;
+  const collectedBefore = lastMonth?.collected ?? 0;
+  const collectedDelta =
+    collectedBefore > 0
+      ? Math.round(((collectedNow - collectedBefore) / collectedBefore) * 100)
+      : null;
+
+  const arrearsShare =
+    stats.bookValue > 0 ? Math.round((stats.arrearsValue / stats.bookValue) * 100) : 0;
+  const dueThisWeek = portfolio?.upcoming[0];
+  const upcomingTotal = (portfolio?.upcoming ?? []).reduce((sum, week) => sum + week.amount, 0);
+
+  const ageingRows: BreakdownRow[] = (portfolio?.ageing ?? []).map((bucket) => ({
+    key: bucket.key,
+    label: bucket.label,
+    value: bucket.balance,
+    display: formatNad(bucket.balance),
+    note: bucket.loans > 0 ? plural(bucket.loans, 'loan') : undefined,
+    tone: AGEING_TONES[bucket.key] ?? 'bg-slate-400',
+  }));
+
+  const statusRows: BreakdownRow[] = STATUS_ROWS.map((row) => {
+    const count = series?.statusMix.find((entry) => entry.status === row.status)?.count ?? 0;
+
+    return {
+      key: row.status,
+      label: row.label,
+      value: count,
+      display: String(count),
+      tone: row.tone,
+    };
+  }).filter((row) => row.value > 0 || row.key === LoanStatus.Active);
+
+  const latestApplications = (applications ?? []).slice(0, 5);
+  const isNew = stats.borrowers === 0 && stats.activeLoans === 0;
 
   const exportLoanBook = () => {
     const rows = (loans ?? []).map((loan) => [
@@ -160,250 +357,345 @@ const LenderOverview = ({ stats }: { stats: Extract<OverviewStats, { kind: 'lend
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="font-heading text-3xl font-semibold tracking-tight">
+          <h1 className="text-2xl font-semibold tracking-tight">
             {greeting()}, {firstName}
-          </h2>
+          </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Here&apos;s how {branding?.name ?? 'your book'} looks today — {today}.
+            {branding?.name ?? 'Your book'} on {formatDate(new Date().toISOString())}.
           </p>
         </div>
         <div className="flex gap-2">
           <Button variant="outline" onClick={exportLoanBook} disabled={!loans?.length}>
             <Download />
-            Export
+            Export loan book
           </Button>
-          <Button onClick={() => router.push('/applications')}>
-            <Inbox />
-            Review applications
-          </Button>
+          {stats.pendingApplications > 0 ? (
+            <Button nativeButton={false} render={<Link href="/applications" />}>
+              <Inbox />
+              Review {plural(stats.pendingApplications, 'application')}
+            </Button>
+          ) : null}
         </div>
       </div>
 
-      <StatGrid>
-        <StatCard
-          label="Active book size"
+      {isNew ? <GettingStarted /> : null}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile
+          label="Loan book"
           value={formatNad(stats.bookValue)}
-          icon={Wallet}
-          tone="brand"
-          hint="Outstanding balance"
+          hint={`${plural(stats.activeLoans, 'open loan')} · ${plural(stats.borrowers, 'client')}`}
+          href="/loans"
         />
-        <StatCard
-          label="Active loans"
-          value={String(stats.activeLoans)}
-          icon={FileText}
-          tone="green"
-          hint={`${stats.borrowers} borrowers`}
-        />
-        <StatCard
+        <KpiTile
           label="In arrears"
           value={formatNad(stats.arrearsValue)}
-          icon={AlertTriangle}
-          tone="red"
-          delta={{ text: String(stats.arrearsLoans), dir: 'down' }}
-          hint={stats.arrearsLoans === 1 ? 'loan overdue' : 'loans overdue'}
+          tone={stats.arrearsValue > 0 ? 'bad' : 'default'}
+          hint={
+            stats.arrearsLoans > 0
+              ? `${plural(stats.arrearsLoans, 'loan')} · ${arrearsShare}% of the book`
+              : 'Nothing overdue'
+          }
+          href="/loans"
         />
-        <StatCard
-          label="Pending applications"
+        {finance ? (
+          <KpiTile
+            label="Collected this month"
+            value={formatNad(collectedNow)}
+            delta={
+              collectedDelta === null
+                ? undefined
+                : {
+                    text: `${Math.abs(collectedDelta)}%`,
+                    direction: collectedDelta >= 0 ? 'up' : 'down',
+                    good: collectedDelta >= 0,
+                  }
+            }
+            hint={
+              collectedDelta === null
+                ? 'No collections last month to compare'
+                : `vs ${lastMonth?.label ?? 'last month'}`
+            }
+          />
+        ) : (
+          <KpiTile
+            label="Due this week"
+            value={formatNad(dueThisWeek?.amount ?? 0)}
+            hint={plural(dueThisWeek?.instalments ?? 0, 'instalment')}
+          />
+        )}
+        <KpiTile
+          label="Applications waiting"
           value={String(stats.pendingApplications)}
-          icon={Inbox}
-          tone="amber"
-          hint="Awaiting a decision"
+          hint={stats.pendingApplications > 0 ? 'Need a decision' : 'All decided'}
+          href="/applications"
         />
-      </StatGrid>
+      </div>
 
-      {admin ? (
-        <StatGrid>
-          <StatCard
-            label="Available balance"
-            value={formatNad(stats.availableBalance ?? 0)}
-            icon={Wallet}
-            tone={(stats.availableBalance ?? 0) >= 0 ? 'green' : 'red'}
-            hint="Cash available to lend"
-          />
-          <StatCard
-            label="Net profit"
-            value={formatNad(stats.netProfit ?? 0)}
-            icon={TrendingUp}
-            tone={(stats.netProfit ?? 0) >= 0 ? 'green' : 'red'}
-            hint="Collected − disbursed − expenses"
-          />
-          <StatCard
-            label="Collected to date"
-            value={formatNad(stats.collected ?? 0)}
-            icon={Banknote}
-            hint={`${formatNad(stats.expenses ?? 0)} operating costs`}
-          />
-          <StatCard
-            label="Invested capital"
-            value={formatNad(stats.invested ?? 0)}
-            icon={PiggyBank}
-            tone="brand"
-            hint="Owner contributions in"
-          />
-          <StatCard
-            label="Owner drawings"
-            value={formatNad(stats.drawings ?? 0)}
-            icon={ArrowDownCircle}
-            hint="Dividends / cash-out"
-          />
-        </StatGrid>
-      ) : null}
-
-      {admin ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Cash flow</CardTitle>
-            <CardDescription>Disbursed, collected and expenses by month</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {series ? (
-              <CashFlowChart data={series.monthly} />
-            ) : (
-              <Skeleton className="h-[260px] w-full" />
-            )}
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <div className={admin ? 'grid gap-4 lg:grid-cols-[1fr_1.4fr]' : undefined}>
-        <Card>
-          <CardHeader>
-            <CardTitle>Loan status</CardTitle>
-            <CardDescription>Distribution across the book</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {series ? (
-              <StatusDonut data={series.statusMix} />
-            ) : (
-              <Skeleton className="mx-auto h-[240px] w-[240px] rounded-full" />
-            )}
-          </CardContent>
-        </Card>
-        {admin ? (
+      {finance ? (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Card>
             <CardHeader>
-              <CardTitle>Top expenses</CardTitle>
-              <CardDescription>Largest operating cost categories</CardDescription>
+              <CardTitle>Cash flow</CardTitle>
+              <CardDescription>
+                Repayments collected against loans paid out, by month
+              </CardDescription>
+              <CardAction>
+                <div
+                  role="group"
+                  aria-label="Period"
+                  className="inline-flex rounded-md border p-0.5 text-xs"
+                >
+                  {RANGES.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      aria-pressed={range === entry.id}
+                      onClick={() => setRange(entry.id)}
+                      className={cn(
+                        'rounded px-2.5 py-1 font-medium transition-colors',
+                        range === entry.id
+                          ? 'bg-muted text-foreground'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </CardAction>
             </CardHeader>
             <CardContent>
-              {series ? (
-                <ExpenseBar data={series.topExpenseCategories} />
+              {!series ? (
+                <Skeleton className="h-[260px] w-full" />
+              ) : monthly.length === 0 ? (
+                <p className="flex h-[260px] items-center justify-center text-sm text-muted-foreground">
+                  Cash flow appears once a loan has been paid out.
+                </p>
               ) : (
-                <Skeleton className="h-[240px] w-full" />
+                <CashFlowChart data={monthly} />
               )}
             </CardContent>
           </Card>
-        ) : null}
-      </div>
 
-      {awaitingDisbursement.length > 0 || awaitingCollexia.length > 0 ? (
-        <div className="grid gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                Awaiting disbursement
-                {awaitingDisbursement.length > 0 ? (
-                  <Badge variant="secondary">{awaitingDisbursement.length}</Badge>
-                ) : null}
-              </CardTitle>
+              <CardTitle>Cash position</CardTitle>
+              <CardDescription>Since your records began</CardDescription>
             </CardHeader>
-            <CardContent className="px-2">
-              {reminderList(awaitingDisbursement, 'All approved loans have been disbursed.')}
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                Awaiting Collexia loading
-                {awaitingCollexia.length > 0 ? (
-                  <Badge variant="secondary">{awaitingCollexia.length}</Badge>
-                ) : null}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="px-2">
-              {reminderList(awaitingCollexia, 'Nothing waiting to be loaded.')}
+            <CardContent>
+              <div className="text-xs text-muted-foreground">Available to lend</div>
+              <div
+                className={cn(
+                  'mt-1 text-[28px] leading-none font-semibold tracking-tight tabular-nums',
+                  (stats.availableBalance ?? 0) < 0 && 'text-red-600 dark:text-red-400',
+                )}
+              >
+                {formatNad(stats.availableBalance ?? 0)}
+              </div>
+              <dl className="mt-4 divide-y border-t">
+                <Line label="Collected" value={formatNad(stats.collected ?? 0)} />
+                <Line label="Paid out" value={formatNad(stats.disbursed ?? 0)} />
+                <Line label="Operating costs" value={formatNad(stats.expenses ?? 0)} />
+                <Line
+                  label="Net cash from lending"
+                  value={formatNad(stats.netProfit ?? 0)}
+                  strong
+                />
+                <Line label="Capital invested" value={formatNad(stats.invested ?? 0)} />
+                <Line label="Owner drawings" value={formatNad(stats.drawings ?? 0)} />
+              </dl>
+              <Link
+                href="/expenses"
+                className="mt-3 inline-flex items-center gap-1 text-sm font-medium hover:underline"
+              >
+                Open Finance <ArrowRight className="size-3.5" />
+              </Link>
             </CardContent>
           </Card>
         </div>
       ) : null}
 
-      <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
+      {charts ? (
+        <div className="grid gap-4 lg:grid-cols-3">
+          <Card>
+            <CardHeader>
+              <CardTitle>Arrears ageing</CardTitle>
+              <CardDescription>Outstanding balance by how late it is</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {portfolio ? (
+                <Breakdown rows={ageingRows} empty="No open loans yet." />
+              ) : (
+                <Skeleton className="h-[190px] w-full" />
+              )}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Coming in</CardTitle>
+              <CardDescription>
+                {portfolio
+                  ? `${formatNad(upcomingTotal)} due over the next 8 weeks`
+                  : 'Instalments due over the next 8 weeks'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {!portfolio ? (
+                <Skeleton className="h-[190px] w-full" />
+              ) : upcomingTotal === 0 ? (
+                <p className="flex h-[190px] items-center justify-center text-sm text-muted-foreground">
+                  No instalments fall due in the next 8 weeks.
+                </p>
+              ) : (
+                <UpcomingChart data={portfolio.upcoming} />
+              )}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Loans by status</CardTitle>
+              <CardDescription>Every loan you have written</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {series ? (
+                <Breakdown rows={statusRows} empty="No loans yet." />
+              ) : (
+                <Skeleton className="h-[190px] w-full" />
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      ) : null}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Loans needing attention</CardTitle>
+            <CardTitle>Needs your attention</CardTitle>
+            <CardDescription>Loans waiting on you</CardDescription>
           </CardHeader>
-          <CardContent className="px-2">
-            {needsAttention.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                Nothing outstanding right now.
+          <CardContent>
+            <div role="tablist" className="flex gap-1 border-b">
+              {tabs.map((entry) => {
+                const count = attention[entry.id].length;
+                const selected = entry.id === activeTab;
+
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setTab(entry.id)}
+                    className={cn(
+                      '-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm transition-colors',
+                      selected
+                        ? 'border-foreground font-medium text-foreground'
+                        : 'border-transparent text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {entry.label}
+                    <span
+                      className={cn(
+                        'rounded-full px-1.5 text-xs tabular-nums',
+                        count > 0 ? 'bg-muted text-foreground' : 'text-muted-foreground',
+                      )}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {!loans ? (
+              <Skeleton className="mt-3 h-40 w-full" />
+            ) : activeList.length === 0 ? (
+              <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+                <CheckCircle2 className="size-4 text-emerald-600" />
+                {tabs.find((entry) => entry.id === activeTab)?.empty}
               </p>
             ) : (
-              <ul>
-                {needsAttention.map((loan) => (
+              <ul className="divide-y">
+                {activeList.slice(0, 6).map((loan) => (
                   <li key={loan.id}>
                     <button
                       type="button"
                       onClick={() => command.openLoanQuickView(loan.id)}
-                      className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted"
+                      className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted/60"
                     >
                       <InitialsAvatar
                         name={`${loan.borrower.firstName} ${loan.borrower.lastName}`}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">
                           {loan.borrower.firstName} {loan.borrower.lastName}
-                        </div>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <TypeChip type={loan.type} />
-                          {loan.daysLate > 0 ? (
-                            <span className="text-destructive">{loan.daysLate}d late</span>
-                          ) : (
-                            <span>Due {formatDate(loan.nextDueAt)}</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-sm font-medium tabular-nums">
-                          {formatNad(loan.balance)}
-                        </div>
-                        <StatusBadge value={loan.status} />
-                      </div>
+                        </span>
+                        <span className="block text-xs text-muted-foreground capitalize">
+                          {loan.type} loan
+                          {activeTab === 'overdue' ? (
+                            <span className="text-red-600 normal-case dark:text-red-400">
+                              {' '}
+                              · {plural(daysPast(loan.nextDueAt), 'day')} late
+                            </span>
+                          ) : loan.nextDueAt ? (
+                            <span className="normal-case"> · due {formatDate(loan.nextDueAt)}</span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <span className="text-sm font-medium tabular-nums">
+                        {formatNad(activeTab === 'payout' ? loan.principal : loan.balance)}
+                      </span>
                     </button>
                   </li>
                 ))}
               </ul>
             )}
+            {activeList.length > 6 ? (
+              <Link
+                href="/loans"
+                className="mt-2 inline-flex items-center gap-1 text-sm font-medium hover:underline"
+              >
+                See all {activeList.length} <ArrowRight className="size-3.5" />
+              </Link>
+            ) : null}
           </CardContent>
         </Card>
 
         <Card>
-          <CardHeader className="flex-row items-center justify-between">
-            <CardTitle className="text-base">Latest applications</CardTitle>
-            <Link href="/applications" className="text-xs font-medium text-primary hover:underline">
-              View all
-            </Link>
+          <CardHeader>
+            <CardTitle>Latest applications</CardTitle>
+            <CardAction>
+              <Link href="/applications" className="text-sm font-medium hover:underline">
+                View all
+              </Link>
+            </CardAction>
           </CardHeader>
-          <CardContent className="px-2">
-            {latestApplications.length === 0 ? (
-              <p className="px-4 py-6 text-sm text-muted-foreground">No applications yet.</p>
+          <CardContent>
+            {!applications ? (
+              <Skeleton className="h-40 w-full" />
+            ) : latestApplications.length === 0 ? (
+              <p className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+                <Circle className="size-4" />
+                No applications yet. Share your website to receive some.
+              </p>
             ) : (
-              <ul>
+              <ul className="divide-y">
                 {latestApplications.map((application) => (
                   <li key={application.id}>
                     <button
                       type="button"
                       onClick={() => command.openReview(application.id)}
-                      className="flex w-full items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted"
+                      className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-lg px-2 py-2.5 text-left hover:bg-muted/60"
                     >
                       <InitialsAvatar name={`${application.firstName} ${application.lastName}`} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">
                           {application.firstName} {application.lastName}
-                        </div>
-                        <div className="text-xs capitalize text-muted-foreground">
+                        </span>
+                        <span className="block text-xs text-muted-foreground capitalize">
                           {application.type} · {formatNad(application.amount)}
-                        </div>
-                      </div>
+                        </span>
+                      </span>
                       <StatusBadge value={application.status} />
                     </button>
                   </li>
@@ -417,32 +709,73 @@ const LenderOverview = ({ stats }: { stats: Extract<OverviewStats, { kind: 'lend
   );
 };
 
-const PlatformOverview = ({ stats }: { stats: Extract<OverviewStats, { kind: 'platform' }> }) => (
-  <div className="space-y-6">
-    <div>
-      <h2 className="font-heading text-3xl font-semibold tracking-tight">Platform overview</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        How LoanPilot is performing across all lenders.
-      </p>
+const PlatformOverview = ({ stats }: { stats: Extract<OverviewStats, { kind: 'platform' }> }) => {
+  const { data: tenants } = useApi<TenantRow[]>('/platform/tenants');
+  const trial = (tenants ?? []).filter((tenant) => tenant.status === TenantStatus.Trial).length;
+  const invited = (tenants ?? []).filter((tenant) => tenant.admin?.status === 'invited').length;
+  const byBook = [...(tenants ?? [])].sort((a, b) => b.bookValue - a.bookValue);
+  const bookRows: BreakdownRow[] = byBook.slice(0, 6).map((tenant, index) => ({
+    key: tenant.id,
+    label: tenant.name,
+    value: tenant.bookValue,
+    display: formatNad(tenant.bookValue),
+    note: `${tenant.openLoans} open`,
+    // One hue, darkest for the largest book: magnitude, not identity.
+    tone:
+      ['bg-blue-700', 'bg-blue-600', 'bg-blue-500', 'bg-blue-400', 'bg-blue-300', 'bg-blue-200'][
+        index
+      ] ?? 'bg-blue-200',
+  }));
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Platform overview</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Every lender on LoanPilot on {formatDate(new Date().toISOString())}.
+          </p>
+        </div>
+        <Button nativeButton={false} render={<Link href="/tenants" />}>
+          Manage lenders
+        </Button>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile
+          label="Lenders"
+          value={String(stats.tenants)}
+          hint={`${stats.activeTenants} active${trial > 0 ? ` · ${trial} on trial` : ''}`}
+          href="/tenants"
+        />
+        <KpiTile
+          label="Combined loan book"
+          value={formatNad(stats.totalBookValue)}
+          hint="Outstanding balances"
+        />
+        <KpiTile label="Clients" value={String(stats.totalBorrowers)} hint="Across all lenders" />
+        <KpiTile
+          label="Invitations pending"
+          value={String(invited)}
+          hint={invited > 0 ? 'Administrators yet to sign in' : 'Every lender has signed in'}
+          href="/tenants"
+        />
+      </div>
+      <Card className="max-w-2xl">
+        <CardHeader>
+          <CardTitle>Loan book by lender</CardTitle>
+          <CardDescription>Outstanding balances, largest first</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {tenants ? (
+            <Breakdown rows={bookRows} empty="No lender has an open loan yet." />
+          ) : (
+            <Skeleton className="h-40 w-full" />
+          )}
+        </CardContent>
+      </Card>
     </div>
-    <StatGrid>
-      <StatCard label="Tenants" value={String(stats.tenants)} icon={Building2} tone="brand" />
-      <StatCard
-        label="Active tenants"
-        value={String(stats.activeTenants)}
-        icon={Building2}
-        tone="green"
-      />
-      <StatCard
-        label="Total book"
-        value={formatNad(stats.totalBookValue)}
-        icon={Banknote}
-        tone="brand"
-      />
-      <StatCard label="Borrowers" value={String(stats.totalBorrowers)} icon={Users} tone="amber" />
-    </StatGrid>
-  </div>
-);
+  );
+};
 
 const OverviewPage = () => {
   const { user } = useAuth();
@@ -453,7 +786,7 @@ const OverviewPage = () => {
   }
 
   if (loading || !data) {
-    return error ? <p className="text-sm text-destructive">{error}</p> : <LoadingState />;
+    return error ? <p className="text-sm text-destructive">{error}</p> : <KpiSkeletons />;
   }
 
   if (data.kind === 'lender') {

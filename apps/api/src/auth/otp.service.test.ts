@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { UserRole, UserStatus } from '@loan-pilot/domain';
 import { PrismaService } from '../prisma/prisma.service';
 import { SmsService } from '../sms/sms.service';
+import { MailService } from '../mail/mail.service';
 import { AuthService } from './auth.service';
 import { OTP_MAX_ATTEMPTS, OtpService } from './otp.service';
 
@@ -44,6 +45,7 @@ describe('OtpService', () => {
         OtpService,
         { provide: PrismaService, useValue: prismaMock },
         { provide: SmsService, useValue: smsMock },
+        { provide: MailService, useValue: { sendSignInCode: jest.fn() } },
         { provide: AuthService, useValue: authMock },
         { provide: ConfigService, useValue: configMock },
       ],
@@ -212,6 +214,80 @@ describe('OtpService', () => {
         UnauthorizedException,
       );
       expect(authMock.issue).not.toHaveBeenCalled();
+    });
+  });
+  describe('email codes', () => {
+    const EMAIL = 'helena@email.na';
+    const emailHash = (code: string): string =>
+      createHash('sha256').update(`${PEPPER}:${EMAIL}:${code}`).digest('hex');
+
+    it('stays silent for an address the lender does not know', async () => {
+      prismaMock.borrower.findFirst.mockResolvedValue(null);
+      prismaMock.loanApplication.findFirst.mockResolvedValue(null);
+      await service.requestByEmail(tenant, 'stranger@example.com');
+      expect(prismaMock.phoneOtp.create).not.toHaveBeenCalled();
+    });
+
+    it('stores a hashed code against the lower-cased address', async () => {
+      prismaMock.borrower.findFirst.mockResolvedValue({ id: 'b1' });
+      prismaMock.loanApplication.findFirst.mockResolvedValue(null);
+      await service.requestByEmail(tenant, ' Helena@Email.na ');
+      const created = prismaMock.phoneOtp.create.mock.calls[0][0].data;
+
+      expect(created.email).toBe(EMAIL);
+      expect(created.phone).toBeUndefined();
+      expect(created.codeHash).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('creates a login keyed by tenant + email, linked to the borrower', async () => {
+      prismaMock.phoneOtp.findFirst.mockResolvedValue({
+        id: 'otp_1',
+        codeHash: emailHash('123456'),
+        attempts: 0,
+      });
+      prismaMock.phoneOtp.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.borrower.findMany.mockResolvedValue([
+        { id: 'b1', firstName: 'Helena', lastName: 'Kapenda', createdAt: new Date(), loans: [] },
+      ]);
+      prismaMock.user.create.mockResolvedValue({ id: 'u1', status: UserStatus.Active });
+      await service.verifyByEmail(tenant.id, EMAIL, '123456');
+
+      expect(prismaMock.user.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            role: UserRole.Borrower,
+            borrowerId: 'b1',
+            name: 'Helena Kapenda',
+            accounts: {
+              create: { provider: 'email', providerAccountId: `tenant_1:${EMAIL}` },
+            },
+          }),
+        }),
+      );
+    });
+
+    it('refuses to sign a staff account in through a client code', async () => {
+      prismaMock.phoneOtp.findFirst.mockResolvedValue({
+        id: 'otp_1',
+        codeHash: emailHash('123456'),
+        attempts: 0,
+      });
+      prismaMock.phoneOtp.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.user.findMany.mockResolvedValue([
+        { id: 'u9', role: UserRole.LenderStaff, borrowerId: null, accounts: [] },
+      ]);
+      await expect(service.verifyByEmail(tenant.id, EMAIL, '123456')).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+    });
+
+    it('does not sign in a Google address the lender has no record of', async () => {
+      prismaMock.borrower.findFirst.mockResolvedValue(null);
+      prismaMock.loanApplication.findFirst.mockResolvedValue(null);
+      await expect(
+        service.signInVerifiedEmail(tenant.id, 'stranger@example.com'),
+      ).resolves.toBeNull();
+      expect(prismaMock.user.create).not.toHaveBeenCalled();
     });
   });
 });

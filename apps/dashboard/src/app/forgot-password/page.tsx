@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,10 +9,12 @@ import { forgotPasswordSchema, type ForgotPasswordInput } from '@loan-pilot/doma
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AuthShell } from '@/components/auth/auth-shell';
+import { useLoginSite } from '@/lib/login-site';
 import { FormField } from '@/components/form-field';
 import { requestPasswordReset } from '@/lib/api';
 
-const ForgotPasswordPage = () => {
+const ForgotPassword = () => {
+  const { site } = useLoginSite();
   const [sent, setSent] = useState(false);
   const {
     register,
@@ -31,6 +33,7 @@ const ForgotPasswordPage = () => {
 
   return (
     <AuthShell
+      site={site}
       title={sent ? 'Check your email' : 'Reset your password'}
       subtitle={
         sent ? undefined : 'Enter your email and we’ll send you a link to choose a new password.'
@@ -71,5 +74,11 @@ const ForgotPasswordPage = () => {
     </AuthShell>
   );
 };
+
+const ForgotPasswordPage = () => (
+  <Suspense fallback={null}>
+    <ForgotPassword />
+  </Suspense>
+);
 
 export default ForgotPasswordPage;

@@ -50,11 +50,12 @@ pnpm --filter @loan-pilot/api prisma:studio
 
 - `packages/domain` (`@loan-pilot/domain`) — framework-free business logic. Only dependency is `zod`. Source of truth for enums, money math, loan pricing, affordability, and Zod schemas. Must build (`tsc`) before dependents; `pnpm dev` handles this via `^build`.
 - `apps/api` (`@loan-pilot/api`) — NestJS 11 + Prisma 6 + Passport JWT. Global route prefix `/api`.
-- `apps/web` (`@loan-pilot/web`) — Next.js 16 public marketing + loan application site.
-- `apps/dashboard` (`@loan-pilot/dashboard`) — Next.js 16 authenticated management portal (shell built; interior pages are in progress).
+- `apps/web` (`@loan-pilot/web`) — Next.js 16. One deployment serves every lender's public site (landing + `/apply`) and the platform page, chosen by the request host; pages live under `src/app/sites/[host]`. Locally: `http://<slug>.localhost:3000` (e.g. `rfs`, `kala`, `namib`), and `http://localhost:3000` is the platform page.
+- `apps/dashboard` (`@loan-pilot/dashboard`) — Next.js 16 portal on one host for everyone: lender console, platform console (enrol lenders) and the client portal. `/login?tenant=<slug>` is the lender-branded sign-in.
 - `apps/mobile` (`@loan-pilot/mobile`) — Expo SDK 57 borrower app (Raccoons Finance), expo-router under `src/app`, styled with Uniwind (Tailwind v4 classes; tokens in `src/global.css` mirror the web's `globals.css`). Borrowers sign in by SMS code (`/api/auth/otp/*`). Read `apps/mobile/AGENTS.md` before touching Expo APIs; add native packages with `npx expo install`.
 - `packages/typescript-config`, `packages/eslint-config` — shared configs, inherited by every workspace.
-- `docs/CONTEXT.md`, `docs/IMPLEMENTATION.md` — product/regulatory context and build status/roadmap.
+- `docs/CONTEXT.md`, `docs/IMPLEMENTATION.md` — product/regulatory context and build status/open work.
+- `docs/adr/` — architecture decision records; add one when a decision would be expensive to rediscover. `docs/INFRASTRUCTURE.md` (hosts, containers, env, tenant subdomains, Google sign-in) and `docs/DATABASE.md` (tables, migration rules, backups). Keep them current when you change what they describe.
 - `deploy/` — the production stack: `README.md` (runbook), `docker-compose.yml`, `nginx/` vhost snippets, `scripts/pg-backup.sh`. Deploys are CI-only; nothing is built on the server.
 
 Dependencies flow inward: apps depend on `domain`; `domain` depends on nothing internal.
@@ -65,11 +66,13 @@ Dependencies flow inward: apps depend on `domain`; `domain` depends on nothing i
 
 **One Zod schema, two consumers.** Schemas in `packages/domain/src/schemas.ts` (e.g. `createApplicationSchema`, `loginSchema`) are used by Next.js forms (via `zodResolver`) AND by the NestJS `ZodValidationPipe` (`apps/api/src/common/zod-validation.pipe.ts`). Add or change validation there, not in app code.
 
-**Multi-tenancy is mandatory.** Every tenant-scoped table carries `tenantId` and every service query must filter by it. Public routes resolve the tenant from the `x-tenant` header or `DEFAULT_TENANT_SLUG` (`apps/api/src/tenants/tenants.service.ts`); authenticated routes read `tenantId` from `@CurrentUser()`. Platform-operator users have `tenantId = null`.
+**Multi-tenancy is mandatory.** Every tenant-scoped table carries `tenantId` and every service query must filter by it. Public routes resolve the tenant from the `x-tenant` header or `DEFAULT_TENANT_SLUG` (`apps/api/src/tenants/tenants.service.ts`); authenticated routes read `tenantId` from `@CurrentUser()`. Platform-operator users have `tenantId = null` and cross tenants only through `apps/api/src/platform`.
+
+**A lender's site is chosen by host.** A tenant's own domain (`Tenant.customDomain`) wins, then `PLATFORM_ROOT_DOMAIN` is the platform page, then `<slug>.<root>` (`classifyHost` in `packages/domain/src/site.ts`, lookup in `apps/api/src/sites`). Never hard-code a lender's name, URL or contact details in `apps/web` outside its own template; everything comes from the `PublicSite` the API returns. Landing-page templates are a code catalogue (`SITE_TEMPLATES`); `rfs` is exclusive to Raccoons and `resolveSiteTemplate()` is the only way a stored value becomes a template. Browser calls from a tenant site must send `x-tenant`.
 
 **Regulatory caps live in the domain, not the UI or API.** NAMFISA / Microlending Act rules are hard-coded in `packages/domain/src/loan-math.ts` (`quote()`: ≤30% finance charge, ≤5-month term, penalty caps) and `affordability.ts` (`assessAffordability()`: borrower keeps ≥50% of take-home income). Enforce product rules by going through these functions.
 
-**Auth.** JWT (7-day) issued by `POST /api/auth/login`, carrying a `SessionUser` (`packages/domain/src/auth.ts`). Guard routes with `JwtAuthGuard` + `@Roles(...)` / `RolesGuard`; read the user with `@CurrentUser()`. Frontends store the token in `localStorage` (`lp_token`) via the dashboard's `AuthProvider`.
+**Auth.** JWT (7-day) carrying a `SessionUser` (`packages/domain/src/auth.ts`), resolved from the database on every request. Staff sign in with a password (`POST /api/auth/login`) or Google; clients never have a password — they sign in with a one-time code by email or SMS (`/api/auth/otp/*`) or Google, and are keyed per lender (`apps/api/src/common/borrower-identity.ts`; `User.email` stays null for them because it is unique platform-wide). Guard routes with `JwtAuthGuard` + `@Roles(...)` / `RolesGuard` or `PermissionsGuard`; read the user with `@CurrentUser()`. The dashboard stores the token in `localStorage` (`lp_token`) via `AuthProvider`.
 
 **String enums** in `packages/domain/src/enums.ts` mirror the Prisma enum values exactly, so a value flows unchanged from HTTP → Zod → DB. Keep them in sync.
 

@@ -16,6 +16,7 @@ import {
   TERMS_VERSION,
   createApplicationSchema,
   type CreateApplicationInput,
+  parseNamibianId,
 } from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -31,7 +32,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Input } from '@/components/ui/input';
-import { DatePicker } from '@/components/ui/date-picker';
+import { DateOfBirthField } from '@/components/date-of-birth-field';
 import {
   Select,
   SelectContent,
@@ -132,6 +133,7 @@ export const NewApplicationSheet = ({ open, onOpenChange }: Props) => {
     reset,
     setError,
     setValue,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm<CreateApplicationInput>({
     resolver: zodResolver(createApplicationSchema),
@@ -386,9 +388,23 @@ export const NewApplicationSheet = ({ open, onOpenChange }: Props) => {
                 label="ID number"
                 htmlFor="idNumber"
                 error={errors.idNumber?.message}
-                description="Namibian 11-digit ID or passport"
+                description="Namibian 11-digit ID or passport. An ID fills in the date of birth."
               >
-                <Input id="idNumber" inputMode="numeric" {...register('idNumber')} />
+                <Input
+                  id="idNumber"
+                  inputMode="numeric"
+                  {...register('idNumber', {
+                    // A Namibian ID starts with the date of birth; fill it in
+                    // unless the officer has already entered one.
+                    onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+                      const parsed = parseNamibianId(event.target.value);
+
+                      if (parsed.dateOfBirth && !getValues('dateOfBirth')) {
+                        setValue('dateOfBirth', parsed.dateOfBirth, { shouldValidate: true });
+                      }
+                    },
+                  })}
+                />
               </FormField>
               <FormField
                 label="Date of birth"
@@ -399,11 +415,12 @@ export const NewApplicationSheet = ({ open, onOpenChange }: Props) => {
                   control={control}
                   name="dateOfBirth"
                   render={({ field }) => (
-                    <DatePicker
+                    <DateOfBirthField
                       id="dateOfBirth"
                       value={field.value}
                       onChange={field.onChange}
-                      disableFuture
+                      onBlur={field.onBlur}
+                      invalid={Boolean(errors.dateOfBirth)}
                     />
                   )}
                 />

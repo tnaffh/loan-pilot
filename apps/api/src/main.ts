@@ -4,6 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { JWT_DEFAULT_SECRET } from './auth/jwt.strategy';
 import { uploadsDir } from './documents/upload.config';
+import { SitesService } from './sites/sites.service';
 
 /** Fail fast on insecure production configuration. */
 const assertProductionConfig = (): void => {
@@ -32,8 +33,32 @@ const bootstrap = async (): Promise<void> => {
   app.set('trust proxy', 1);
 
   app.setGlobalPrefix('api');
+
+  // Browser origins: the explicit CORS_ORIGINS list, plus every tenant site —
+  // the platform root and its subdomains, and domains lenders brought. Those
+  // cannot be listed in an env var: a tenant enrolled today has to work today.
+  const explicitOrigins = new Set(
+    (process.env.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:3001')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
+  const sites = app.get(SitesService);
+
   app.enableCors({
-    origin: (process.env.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:3001').split(','),
+    origin: (origin, callback) => {
+      // Same-origin and non-browser requests carry no Origin header.
+      if (!origin || explicitOrigins.has(origin)) {
+        callback(null, true);
+
+        return;
+      }
+
+      sites
+        .isAllowedOrigin(origin)
+        .then((allowed) => callback(null, allowed))
+        .catch(() => callback(null, false));
+    },
     credentials: true,
     // Let the dashboard read the file name a PDF download was served under.
     exposedHeaders: ['Content-Disposition'],

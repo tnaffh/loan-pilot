@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect } from 'react';
+import { Suspense, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
@@ -9,9 +9,20 @@ const Callback = () => {
   const router = useRouter();
   const params = useSearchParams();
   const { loginWithToken } = useAuth();
+  // Clearing the fragment below re-renders; the hand-over must only run once.
+  const handled = useRef(false);
 
   useEffect(() => {
-    const token = params.get('token');
+    if (handled.current) return;
+    handled.current = true;
+
+    // The API hands the session token over in the URL fragment so it never
+    // reaches a server log; `?token=` is still read for links issued before that.
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = fragment.get('token') ?? params.get('token');
+
+    // Drop the token from the address bar and history straight away.
+    window.history.replaceState(null, '', window.location.pathname);
 
     if (!token) {
       router.replace('/login?error=oauth');

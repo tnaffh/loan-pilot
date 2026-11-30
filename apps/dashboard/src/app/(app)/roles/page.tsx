@@ -3,11 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Copy, KeyRound, Loader2, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Copy, Loader2, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { PERMISSION_GROUPS, PERMISSION_LABELS, can, type Permission } from '@loan-pilot/domain';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
@@ -230,7 +229,7 @@ const RolesPage = () => {
     <div>
       <PageHeader
         title="Roles"
-        description="Create roles and choose the permissions each one grants"
+        description="Each role is a set of permissions. Give people a role on the Users page."
         action={
           <Button onClick={() => setTarget('new')}>
             <Plus />
@@ -244,21 +243,20 @@ const RolesPage = () => {
       ) : error ? (
         <p className="text-sm text-destructive">{error}</p>
       ) : (
-        <div className="space-y-3">
+        <ul className="divide-y overflow-hidden rounded-lg border bg-card">
           {(data ?? []).map((role) => (
-            <Card key={role.id}>
-              <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <li key={role.id}>
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <KeyRound className="size-4 text-muted-foreground" />
                     <span className="font-medium">{role.name}</span>
                     {role.isSystem ? (
-                      <Badge variant="outline" className="gap-1">
+                      <Badge variant="outline" className="gap-1 font-normal text-muted-foreground">
                         <Lock className="size-3" /> Built-in
                       </Badge>
                     ) : null}
                   </div>
-                  <div className="mt-1 text-xs text-muted-foreground">
+                  <div className="mt-0.5 text-xs text-muted-foreground">
                     {role.permissions.length} permission{role.permissions.length === 1 ? '' : 's'} ·{' '}
                     {role.userCount} member{role.userCount === 1 ? '' : 's'}
                   </div>
@@ -266,7 +264,7 @@ const RolesPage = () => {
                 <div className="flex items-center gap-1">
                   <Button
                     size="sm"
-                    variant="outline"
+                    variant="ghost"
                     onClick={() => setTarget(role)}
                     title={role.isSystem ? 'View permissions' : 'Edit role'}
                   >
@@ -275,7 +273,7 @@ const RolesPage = () => {
                   </Button>
                   <Button
                     size="sm"
-                    variant="outline"
+                    variant="ghost"
                     onClick={() => clone(role)}
                     disabled={cloning === role.id}
                     title="Clone role"
@@ -299,10 +297,10 @@ const RolesPage = () => {
                     </Button>
                   )}
                 </div>
-              </CardContent>
-            </Card>
+              </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
       <RoleSheet target={target} onClose={() => setTarget(null)} onSaved={refresh} />

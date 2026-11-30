@@ -21,6 +21,8 @@ import { SettingsModule } from './settings/settings.module';
 import { AgreementsModule } from './agreements/agreements.module';
 import { ReportsModule } from './reports/reports.module';
 import { AiModule } from './ai/ai.module';
+import { SitesModule } from './sites/sites.module';
+import { PlatformModule } from './platform/platform.module';
 
 @Module({
   imports: [
@@ -48,6 +50,8 @@ import { AiModule } from './ai/ai.module';
     AgreementsModule,
     ReportsModule,
     AiModule,
+    SitesModule,
+    PlatformModule,
   ],
 })
 export class AppModule {}

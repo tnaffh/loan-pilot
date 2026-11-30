@@ -1,18 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import {
-  Activity,
   AlertTriangle,
+  Banknote,
   FileSignature,
-  FileText,
   GitMerge,
   Loader2,
+  MoreHorizontal,
   Pencil,
-  Wallet,
 } from 'lucide-react';
 import {
   LoanStatus,
@@ -24,7 +22,14 @@ import {
 } from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Table,
   TableBody,
@@ -37,8 +42,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { PageHeader } from '@/components/page-header';
 import { StatusBadge } from '@/components/status-badge';
 import { StatStrip } from '@/components/stat-strip';
-import { TypeChip } from '@/components/type-chip';
-import { InitialsAvatar } from '@/components/initials-avatar';
+import { EmptyState } from '@/components/empty-state';
 import { Kv } from '@/components/kv';
 import { ContactCards } from '@/components/borrowers/contact-cards';
 import { BorrowerDocuments } from '@/components/borrowers/borrower-documents';
@@ -68,7 +72,7 @@ const BorrowerDetailPage = () => {
   if (loading || !data) {
     return (
       <div>
-        <PageHeader title="Borrower" />
+        <PageHeader back={{ href: '/borrowers', label: 'Borrowers' }} title="Borrower" />
         {error ? (
           <p className="text-sm text-destructive">{error}</p>
         ) : (
@@ -110,207 +114,250 @@ const BorrowerDetailPage = () => {
     return { active: open.length, outstanding, lifetime, total: data.loans.length };
   })();
 
+  const fullName = `${data.firstName} ${data.lastName}`;
+  const unverified = isUnverifiedId(data.idNumber);
+
   return (
-    <div className="space-y-6">
-      <div className="flex items-center gap-3">
-        <InitialsAvatar name={`${data.firstName} ${data.lastName}`} className="size-12" />
-        <div>
-          <h1 className="font-heading text-2xl font-semibold tracking-tight">
-            {data.firstName} {data.lastName}
-          </h1>
-          <p className="text-sm text-muted-foreground">Borrower since {formatDate(data.since)}</p>
-        </div>
-        <div className="ml-auto flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={downloadStatement}
-            disabled={downloadingStatement}
-          >
-            {downloadingStatement ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <FileSignature className="size-4" />
-            )}
-            Statement letter
-          </Button>
-          {canMerge ? (
-            <Button size="sm" variant="outline" onClick={() => setMerging(true)}>
-              <GitMerge className="size-4" /> Merge duplicate
+    <div>
+      <PageHeader
+        back={{ href: '/borrowers', label: 'Borrowers' }}
+        title={fullName}
+        meta={
+          unverified ? (
+            <Badge
+              variant="outline"
+              className="border-amber-300 text-amber-700 dark:border-amber-500/40 dark:text-amber-400"
+              title="This ID is a placeholder or fails validation — edit it or merge duplicate records."
+            >
+              <AlertTriangle /> Unverified ID
+            </Badge>
+          ) : null
+        }
+        description={`${data.phone} · client since ${formatDate(data.since)}`}
+        action={
+          <>
+            {canEdit ? (
+              <Button variant="outline" onClick={() => setEditing(true)}>
+                <Pencil /> Edit
+              </Button>
+            ) : null}
+            <Button onClick={downloadStatement} disabled={downloadingStatement}>
+              {downloadingStatement ? <Loader2 className="animate-spin" /> : <FileSignature />}
+              Statement letter
             </Button>
-          ) : null}
-          {canEdit ? (
-            <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
-              <Pencil className="size-4" /> Edit
-            </Button>
-          ) : null}
-        </div>
-      </div>
+            {canMerge ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button variant="outline" size="icon" aria-label="More actions">
+                      <MoreHorizontal />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setMerging(true)}>
+                    <GitMerge /> Merge a duplicate into this record
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+          </>
+        }
+      />
 
       <StatStrip
         items={[
           {
-            label: 'Active loans',
-            value: String(summary.active),
-            icon: Activity,
-            tone: summary.active > 0 ? 'green' : 'default',
+            label: 'Outstanding',
+            value: formatNad(summary.outstanding),
+            hint:
+              summary.active === 0
+                ? 'No open loans'
+                : `${summary.active} open ${summary.active === 1 ? 'loan' : 'loans'}`,
           },
-          { label: 'Outstanding', value: formatNad(summary.outstanding), icon: Wallet },
-          { label: 'Lifetime borrowed', value: formatNad(summary.lifetime), icon: FileText },
-          { label: 'Total loans', value: String(summary.total), icon: FileText },
+          {
+            label: 'Next instalment',
+            value: activeLoan ? formatNad(activeLoan.instalment) : '—',
+            hint: activeLoan?.nextDueAt ? `Due ${formatDate(activeLoan.nextDueAt)}` : undefined,
+            tone: activeLoan && isLoanOverdue(activeLoan) ? 'red' : 'default',
+          },
+          { label: 'Monthly income', value: formatNad(data.monthlyIncome) },
+          {
+            label: 'Lifetime borrowed',
+            value: formatNad(summary.lifetime),
+            hint: `${summary.total} ${summary.total === 1 ? 'loan' : 'loans'}`,
+          },
         ]}
       />
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Personal details</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <dt className="text-xs text-muted-foreground">ID number</dt>
-              <dd className="flex items-center gap-2 text-sm font-medium">
-                {data.idNumber}
-                {isUnverifiedId(data.idNumber) ? (
-                  <Badge
-                    variant="destructive"
-                    title="This ID is a placeholder or fails validation — edit it or merge duplicate records."
-                  >
-                    <AlertTriangle /> Unverified ID
-                  </Badge>
-                ) : null}
-              </dd>
-            </div>
-            <Kv label="Phone" value={data.phone} />
-            <Kv label="Email" value={data.email || '—'} />
-            <Kv label="Employer" value={data.employer} />
-            <Kv label="Occupation" value={data.occupation} />
-            <Kv label="Monthly income" value={formatNad(data.monthlyIncome)} />
-            <Kv label="Collexia client no." value={data.collexiaClientNo ?? '—'} />
-            {data.gender ? <Kv label="Gender" value={data.gender} /> : null}
-            {data.payDay ? <Kv label="Pay day" value={data.payDay} /> : null}
-          </dl>
-        </CardContent>
-      </Card>
-
-      <ContactCards
-        borrowerId={data.id}
-        addresses={data.addresses}
-        bankAccounts={data.bankAccounts}
-        canEdit={canEdit}
-        onChanged={refresh}
-      />
-
-      <BorrowerDocuments
-        borrowerId={data.id}
-        documents={data.documents}
-        canEdit={canEdit}
-        onChanged={refresh}
-      />
-
-      <AiReviewPanel
-        basePath={`/borrowers/${data.id}`}
-        subjectLabel="this borrower's profile"
-        variant="card"
-      />
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Loan history</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Type</TableHead>
-                <TableHead className="text-right">Principal</TableHead>
-                <TableHead className="text-right">Total</TableHead>
-                <TableHead className="text-right">Balance</TableHead>
-                <TableHead>Disbursed</TableHead>
-                <TableHead>Status</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {data.loans.map((loan) => (
-                <TableRow
-                  key={loan.id}
-                  onClick={() => router.push(`/loans/${loan.id}`)}
-                  className="cursor-pointer"
-                >
-                  <TableCell>
-                    <TypeChip type={loan.type} />
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatNad(loan.principal)}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{formatNad(loan.total)}</TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {formatNad(loan.balance)}
-                  </TableCell>
-                  <TableCell>{formatDate(loan.disbursedAt)}</TableCell>
-                  <TableCell>
-                    <StatusBadge value={isLoanOverdue(loan) ? LoanStatus.Arrears : loan.status} />
-                  </TableCell>
-                </TableRow>
-              ))}
-              {data.loans.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={6} className="text-center text-muted-foreground">
-                    No loans yet
-                  </TableCell>
-                </TableRow>
+      <Tabs defaultValue="overview" className="mt-6">
+        <div className="overflow-x-auto">
+          <TabsList>
+            <TabsTrigger value="overview">Overview</TabsTrigger>
+            <TabsTrigger value="loans">
+              Loans
+              {data.loans.length > 0 ? (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {data.loans.length}
+                </span>
               ) : null}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+            </TabsTrigger>
+            <TabsTrigger value="documents">Documents</TabsTrigger>
+            {canEdit ? <TabsTrigger value="history">History</TabsTrigger> : null}
+          </TabsList>
+        </div>
 
-      {activeLoan ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">
-              Active loan schedule — {formatNad(activeLoan.instalment)} / month
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>#</TableHead>
-                  <TableHead>Due</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Paid</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {activeLoan.schedule.map((item) => (
-                  <TableRow key={item.id}>
-                    <TableCell>{item.number}</TableCell>
-                    <TableCell>{formatDate(item.dueAt)}</TableCell>
-                    <TableCell className="text-right">{formatNad(item.amount)}</TableCell>
-                    <TableCell>
-                      <StatusBadge value={item.status} />
-                    </TableCell>
-                    <TableCell>{formatDate(item.paidAt)}</TableCell>
+        <TabsContent value="overview" className="mt-4 space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Personal details</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+                <Kv label="ID number" value={data.idNumber} />
+                <Kv label="Phone" value={data.phone} />
+                <Kv label="Email" value={data.email || '—'} />
+                <Kv label="Collexia client no." value={data.collexiaClientNo ?? '—'} />
+                <Kv label="Employer" value={data.employer || '—'} />
+                <Kv label="Occupation" value={data.occupation || '—'} />
+                {data.gender ? <Kv label="Gender" value={data.gender} /> : null}
+                {data.payDay ? <Kv label="Pay day" value={data.payDay} /> : null}
+              </dl>
+            </CardContent>
+          </Card>
+
+          <ContactCards
+            borrowerId={data.id}
+            addresses={data.addresses}
+            bankAccounts={data.bankAccounts}
+            canEdit={canEdit}
+            onChanged={refresh}
+          />
+        </TabsContent>
+
+        <TabsContent value="loans" className="mt-4 space-y-4">
+          <Card className="gap-0 overflow-hidden py-0">
+            {data.loans.length === 0 ? (
+              <EmptyState
+                icon={Banknote}
+                title="No loans yet"
+                description="Loans appear here once one is disbursed to this borrower."
+              />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-4">Loan</TableHead>
+                    <TableHead className="px-4 text-right">Balance</TableHead>
+                    <TableHead className="px-4 text-right">Total repayable</TableHead>
+                    <TableHead className="px-4">Status</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-      ) : null}
+                </TableHeader>
+                <TableBody>
+                  {data.loans.map((loan) => (
+                    <TableRow
+                      key={loan.id}
+                      onClick={() => router.push(`/loans/${loan.id}`)}
+                      className="cursor-pointer"
+                    >
+                      <TableCell className="px-4 py-3">
+                        <div className="font-medium capitalize">{loan.type} loan</div>
+                        <div className="text-xs whitespace-nowrap text-muted-foreground">
+                          Disbursed {formatDate(loan.disbursedAt)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-right tabular-nums">
+                        <div className="font-medium">{formatNad(loan.balance)}</div>
+                        <div className="text-xs whitespace-nowrap text-muted-foreground">
+                          of {formatNad(loan.principal)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-4 py-3 text-right tabular-nums">
+                        {formatNad(loan.total)}
+                      </TableCell>
+                      <TableCell className="px-4 py-3">
+                        <StatusBadge
+                          value={isLoanOverdue(loan) ? LoanStatus.Arrears : loan.status}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </Card>
 
-      {canEdit ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Change history</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <AuditLog entries={data.audit} />
-          </CardContent>
-        </Card>
-      ) : null}
+          {activeLoan ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Open loan schedule</CardTitle>
+                <CardDescription>{formatNad(activeLoan.instalment)} per instalment</CardDescription>
+              </CardHeader>
+              <CardContent className="px-2">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead>#</TableHead>
+                      <TableHead>Due</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Paid</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {activeLoan.schedule.map((item) => (
+                      <TableRow key={item.id}>
+                        <TableCell>{item.number}</TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {formatDate(item.dueAt)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatNad(item.amount)}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge value={item.status} />
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-muted-foreground">
+                          {formatDate(item.paidAt)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent value="documents" className="mt-4 space-y-4">
+          <BorrowerDocuments
+            borrowerId={data.id}
+            documents={data.documents}
+            canEdit={canEdit}
+            onChanged={refresh}
+          />
+
+          <AiReviewPanel
+            basePath={`/borrowers/${data.id}`}
+            subjectLabel="this borrower's profile"
+            variant="card"
+          />
+        </TabsContent>
+
+        {canEdit ? (
+          <TabsContent value="history" className="mt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Change history</CardTitle>
+                <CardDescription>Corrections made to this record, newest first.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <AuditLog entries={data.audit} />
+              </CardContent>
+            </Card>
+          </TabsContent>
+        ) : null}
+      </Tabs>
 
       {canEdit ? (
         <EditBorrowerSheet

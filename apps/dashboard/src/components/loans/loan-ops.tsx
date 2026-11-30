@@ -187,7 +187,13 @@ export const LoanOpsCard = ({
               disabled={savingCollexia}
             >
               <SelectTrigger className="w-40">
-                <SelectValue />
+                <SelectValue>
+                  {loan.collexiaStatus === CollexiaStatus.Loaded
+                    ? 'Loaded'
+                    : loan.collexiaStatus === CollexiaStatus.Manual
+                      ? 'Manual pay'
+                      : 'Pending'}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={CollexiaStatus.Pending}>Pending</SelectItem>

@@ -1,74 +1,125 @@
 'use client';
 
-import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts';
-import { fromCents, formatNad } from '@loan-pilot/domain';
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
+import { formatNad } from '@loan-pilot/domain';
 import {
   ChartContainer,
   ChartLegend,
   ChartLegendContent,
   ChartTooltip,
-  ChartTooltipContent,
   type ChartConfig,
 } from '@/components/ui/chart';
 import type { MonthlyPoint } from '@/lib/types';
 
+// Two categorical series; the pair is validated for colour-blind separation in
+// both themes (see docs/adr/0007-dashboard-charts.md).
 const config = {
-  collected: { label: 'Collected', color: 'var(--chart-1)' },
-  disbursed: { label: 'Disbursed', color: 'var(--chart-2)' },
-  expenses: { label: 'Expenses', color: 'var(--chart-5)' },
+  collected: { label: 'Collected', theme: { light: '#257de0', dark: '#338ced' } },
+  disbursed: { label: 'Paid out', theme: { light: '#f47230', dark: '#e76624' } },
 } satisfies ChartConfig;
 
-/** Stacked area of disbursed / collected / expenses by month (values in cents). */
-export const CashFlowChart = ({ data }: { data: MonthlyPoint[] }) => {
-  const rows = data.map((point) => ({
-    label: point.label,
-    collected: fromCents(point.collected),
-    disbursed: fromCents(point.disbursed),
-    expenses: fromCents(point.expenses),
-  }));
+/** N$ 12,345 → "12k", N$ 1,200,000 → "1.2m": axis ticks only, never figures. */
+const compact = (cents: number): string => {
+  const dollars = cents / 100;
+
+  if (Math.abs(dollars) >= 1_000_000) {
+    return `${(dollars / 1_000_000).toFixed(1).replace(/\.0$/, '')}m`;
+  }
+
+  if (Math.abs(dollars) >= 1_000) {
+    return `${Math.round(dollars / 1_000)}k`;
+  }
+
+  return String(Math.round(dollars));
+};
+
+interface TooltipRow {
+  payload?: MonthlyPoint;
+}
+
+const MonthTooltip = ({ active, payload }: { active?: boolean; payload?: TooltipRow[] }) => {
+  const point = payload?.[0]?.payload;
+
+  if (!active || !point) {
+    return null;
+  }
+
+  const net = point.collected - point.disbursed - point.expenses;
 
   return (
-    <ChartContainer config={config} className="aspect-auto h-[260px] w-full">
-      <AreaChart data={rows} margin={{ left: 12, right: 12 }}>
-        <defs>
-          {(['collected', 'disbursed', 'expenses'] as const).map((key) => (
-            <linearGradient key={key} id={`fill-${key}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="5%" stopColor={`var(--color-${key})`} stopOpacity={0.8} />
-              <stop offset="95%" stopColor={`var(--color-${key})`} stopOpacity={0.1} />
-            </linearGradient>
-          ))}
-        </defs>
-        <CartesianGrid vertical={false} />
-        <XAxis dataKey="label" tickLine={false} axisLine={false} tickMargin={8} minTickGap={24} />
-        <YAxis hide domain={[0, 'auto']} />
-        <ChartTooltip
-          cursor={false}
-          content={
-            <ChartTooltipContent
-              formatter={(value, name) => (
-                <div className="flex w-full items-center justify-between gap-3">
-                  <span className="text-muted-foreground capitalize">{name}</span>
-                  <span className="font-medium tabular-nums">
-                    {formatNad(Math.round(Number(value) * 100))}
-                  </span>
-                </div>
-              )}
-            />
-          }
-        />
-        {(['collected', 'disbursed', 'expenses'] as const).map((key) => (
-          <Area
-            key={key}
-            dataKey={key}
-            type="monotone"
-            stroke={`var(--color-${key})`}
-            fill={`url(#fill-${key})`}
-            strokeWidth={2}
-            isAnimationActive={false}
-          />
-        ))}
-        <ChartLegend content={<ChartLegendContent />} />
-      </AreaChart>
-    </ChartContainer>
+    <div className="min-w-[190px] rounded-lg border bg-popover p-3 text-xs shadow-md">
+      <div className="mb-2 font-medium text-foreground">{point.label}</div>
+      <dl className="space-y-1.5">
+        <div className="flex items-center justify-between gap-4">
+          <dt className="flex items-center gap-1.5 text-muted-foreground">
+            <span className="size-2 rounded-[2px] bg-[#257de0] dark:bg-[#338ced]" />
+            Collected
+          </dt>
+          <dd className="font-medium tabular-nums">{formatNad(point.collected)}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <dt className="flex items-center gap-1.5 text-muted-foreground">
+            <span className="size-2 rounded-[2px] bg-[#f47230] dark:bg-[#e76624]" />
+            Paid out
+          </dt>
+          <dd className="font-medium tabular-nums">{formatNad(point.disbursed)}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <dt className="pl-3.5 text-muted-foreground">Expenses</dt>
+          <dd className="font-medium tabular-nums">{formatNad(point.expenses)}</dd>
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t pt-1.5">
+          <dt className="text-muted-foreground">Net cash</dt>
+          <dd className="font-semibold tabular-nums">{formatNad(net)}</dd>
+        </div>
+      </dl>
+    </div>
   );
 };
+
+/**
+ * Money in against money out, month by month: collections beside loans paid
+ * out, on one axis in N$. Expenses and the net sit in the tooltip so the plot
+ * stays a two-series comparison.
+ */
+export const CashFlowChart = ({ data }: { data: MonthlyPoint[] }) => (
+  <ChartContainer config={config} className="aspect-auto h-[260px] w-full">
+    <BarChart data={data} margin={{ top: 8, left: 0, right: 4 }} barGap={2} barCategoryGap="28%">
+      <CartesianGrid vertical={false} strokeDasharray="3 3" />
+      <XAxis
+        dataKey="label"
+        tickLine={false}
+        axisLine={false}
+        tickMargin={8}
+        minTickGap={16}
+        // "Nov 2026" → "Nov"; January carries the year so the axis stays anchored.
+        tickFormatter={(label: string) =>
+          label.startsWith('Jan') ? label.replace(' 20', " '") : (label.split(' ')[0] ?? label)
+        }
+      />
+      <YAxis
+        tickLine={false}
+        axisLine={false}
+        width={44}
+        tickFormatter={(value: number) => compact(value)}
+        domain={[0, 'auto']}
+      />
+      <ChartTooltip cursor={{ fill: 'var(--muted)', opacity: 0.5 }} content={<MonthTooltip />} />
+      <Bar
+        dataKey="collected"
+        fill="var(--color-collected)"
+        radius={[4, 4, 0, 0]}
+        maxBarSize={22}
+        isAnimationActive={false}
+      />
+      <Bar
+        dataKey="disbursed"
+        fill="var(--color-disbursed)"
+        radius={[4, 4, 0, 0]}
+        maxBarSize={22}
+        isAnimationActive={false}
+      />
+      <ChartLegend content={<ChartLegendContent />} />
+    </BarChart>
+  </ChartContainer>
+);

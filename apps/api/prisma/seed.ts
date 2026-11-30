@@ -172,6 +172,8 @@ const main = async (): Promise<void> => {
       status: TenantStatus.Active,
       town: 'Windhoek',
       joinedAt: new Date('2023-11-02'),
+      // The bespoke Raccoons site; reached locally at http://rfs.localhost:3000.
+      siteTemplate: 'rfs',
     },
   });
 
@@ -186,6 +188,7 @@ const main = async (): Promise<void> => {
         status: TenantStatus.Active,
         town: 'Rundu',
         joinedAt: new Date('2024-02-18'),
+        siteTemplate: 'bold',
       },
       {
         slug: 'namib',
@@ -196,6 +199,7 @@ const main = async (): Promise<void> => {
         status: TenantStatus.Trial,
         town: 'Swakopmund',
         joinedAt: new Date('2026-05-28'),
+        siteTemplate: 'fintech',
       },
     ],
   });
