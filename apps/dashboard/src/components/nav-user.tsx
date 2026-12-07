@@ -21,6 +21,7 @@ import {
 } from '@/components/ui/sidebar';
 import { InitialsAvatar } from '@/components/initials-avatar';
 import { ChangePasswordDialog } from '@/components/auth/change-password-dialog';
+import { SwitchAccountItems } from '@/components/account-switcher';
 import { useAuth } from '@/lib/auth-context';
 
 const ROLE_LABELS: Record<string, string> = {
@@ -58,7 +59,7 @@ export const NavUser = ({ user }: { user: SessionUser }) => {
             <ChevronsUpDown className="ml-auto size-4" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
-            className="w-56"
+            className="w-64"
             side={isMobile ? 'bottom' : 'right'}
             align="end"
             sideOffset={4}
@@ -75,6 +76,7 @@ export const NavUser = ({ user }: { user: SessionUser }) => {
               </DropdownMenuLabel>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
+            <SwitchAccountItems />
             <DropdownMenuGroup>
               {isBorrower(user.role) ? null : (
                 <DropdownMenuItem onClick={() => setPasswordOpen(true)}>

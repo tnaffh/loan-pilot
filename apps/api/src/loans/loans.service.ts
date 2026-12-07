@@ -682,6 +682,8 @@ export class LoansService {
     // if another login already holds it.
     const applicantPhone = phoneKey(application.phone);
     const loginMatchers: Prisma.UserWhereInput[] = [
+      // The login that applied (applying needs an account since ADR 0012).
+      ...(application.userId ? [{ id: application.userId }] : []),
       ...(applicantPhone ? [{ phone: applicantPhone }] : []),
       ...(application.email
         ? [

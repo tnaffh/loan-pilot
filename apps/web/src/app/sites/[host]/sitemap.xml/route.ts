@@ -1,7 +1,8 @@
 import { resolveOpenSite, siteOrigin } from '@/lib/site';
 
-const RFS_PATHS = ['/', '/loans', '/apply', '/about', '/contact'];
-const TEMPLATE_PATHS = ['/', '/apply'];
+// `/apply` is left out: it only redirects to sign-in.
+const RFS_PATHS = ['/', '/loans', '/about', '/contact'];
+const TEMPLATE_PATHS = ['/'];
 
 export const GET = async (
   _request: Request,

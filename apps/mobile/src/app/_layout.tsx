@@ -73,6 +73,8 @@ const Navigation = () => {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="loan/[id]/index" options={{ title: 'Loan' }} />
           <Stack.Screen name="loan/[id]/statement" options={{ title: 'Statement' }} />
+          {/* Applying needs an account: the API refuses anonymous applications. */}
+          <Stack.Screen name="apply" options={{ headerShown: false }} />
         </Stack.Protected>
         <Stack.Protected guard={!signedIn}>
           <Stack.Screen name="index" options={{ headerShown: false }} />
@@ -80,7 +82,6 @@ const Navigation = () => {
           <Stack.Screen name="sign-in/code" options={{ title: '' }} />
         </Stack.Protected>
         <Stack.Screen name="quote" options={{ title: 'Loan calculator' }} />
-        <Stack.Screen name="apply" options={{ headerShown: false }} />
       </Stack>
     </ThemeProvider>
   );

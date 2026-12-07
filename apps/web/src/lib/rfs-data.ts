@@ -83,10 +83,3 @@ export const REQUIREMENTS = [
   "A certified copy of the applicant's ID or passport.",
   'Bank statements from the last 3 months.',
 ];
-
-/** The loan types offered on the application form, with Raccoons' own wording. */
-export const RFS_FORM_PRODUCTS = PRODUCTS.map(({ type, title, term, collateral }) => ({
-  type,
-  title,
-  note: `${term} · ${collateral} collateral`,
-}));

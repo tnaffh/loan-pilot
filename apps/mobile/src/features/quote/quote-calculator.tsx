@@ -10,6 +10,7 @@ import { PRODUCTS } from '@/lib/brand';
 import { cn } from '@/lib/cn';
 import { usePricing } from '@/lib/queries';
 import { useColors } from '@/lib/theme';
+import { useAuth } from '@/lib/auth';
 
 /** Calculator slider ranges — what the calculator explores, not lending limits. */
 const RANGE: Record<LoanType, { min: number; max: number; step: number }> = {
@@ -28,6 +29,7 @@ const TERMS = [1, 2, 3, 4, 5] as const;
 export const QuoteCalculator = () => {
   const colors = useColors();
   const router = useRouter();
+  const { state } = useAuth();
   const { data: pricing } = usePricing();
   const [type, setType] = useState<LoanType>(LoanType.Payday);
   const [amount, setAmount] = useState(5_000);
@@ -181,13 +183,17 @@ export const QuoteCalculator = () => {
         <Button
           iconRight={ArrowRight}
           onPress={() =>
-            router.push({
-              pathname: '/apply/[step]',
-              params: { step: '0', amount: String(amount), term: String(termMonths), type },
-            })
+            // Applying needs an account (the API refuses anonymous applications):
+            // signed-out visitors sign in or sign up first, then come back here.
+            state.status === 'signedIn'
+              ? router.push({
+                  pathname: '/apply/[step]',
+                  params: { step: '0', amount: String(amount), term: String(termMonths), type },
+                })
+              : router.push('/sign-in')
           }
         >
-          Start my application
+          {state.status === 'signedIn' ? 'Start my application' : 'Sign in to apply'}
         </Button>
       </Card>
 

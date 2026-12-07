@@ -59,7 +59,7 @@ const PhoneScreen = () => {
           Sign in with <Em>your phone</Em>
         </Text>
         <Text tone="muted">
-          Use the number you gave us when you applied. We&apos;ll text you a 6-digit code — no
+          New here or coming back, enter your mobile number. We&apos;ll text you a 6-digit code — no
           password needed.
         </Text>
       </View>

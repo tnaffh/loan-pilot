@@ -70,10 +70,10 @@ const Welcome = () => {
       <Animated.View entering={FadeInDown.delay(400).duration(600)}>
         <View className="gap-3">
           <Button variant="highlight" iconRight={ArrowRight} onPress={() => router.push('/quote')}>
-            Apply for a loan
+            See what you could borrow
           </Button>
           <Button variant="inverse" onPress={() => router.push('/sign-in')}>
-            I already have a loan — sign in
+            Sign in or create an account
           </Button>
           <Text variant="caption" tone="inverse" className="mt-1 text-center opacity-60">
             {COMPANY.name} · {COMPANY.licence}

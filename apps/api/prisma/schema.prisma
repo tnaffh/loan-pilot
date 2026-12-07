@@ -182,6 +182,8 @@ model Tenant {
   roles        Role[]
   returns      RegulatoryReturn[]
   phoneOtps    PhoneOtp[]
+  clientProfiles ClientProfile[]
+  applicationDrafts ApplicationDraft[]
   aiCredentials AiProviderCredential[]
   aiReviews     AiReview[]
 }
@@ -349,6 +351,9 @@ model User {
   resetExpiresAt  DateTime?
   lastLoginAt  DateTime?
   accounts     AuthAccount[]
+  applications LoanApplication[]
+  clientProfile ClientProfile?
+  applicationDraft ApplicationDraft?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
@@ -633,6 +638,10 @@ model LoanApplication {
   id             String              @id @default(cuid())
   tenantId       String
   tenant         Tenant              @relation(fields: [tenantId], references: [id])
+  // The client login that submitted it (applying requires an account). Null for
+  // staff-captured applications and those made before sign-in was required.
+  userId         String?
+  user           User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
   firstName      String
   lastName       String
   idNumber       String
@@ -712,6 +721,7 @@ model LoanApplication {
   @@index([tenantId])
   @@index([tenantId, phoneKey])
   @@index([status])
+  @@index([userId])
 }
 
 /**
@@ -723,8 +733,11 @@ model LoanApplication {
  */
 model PhoneOtp {
   id         String    @id @default(cuid())
-  tenantId   String
-  tenant     Tenant    @relation(fields: [tenantId], references: [id])
+  // The lender the code signs in to; null for a staff code requested from the
+  // plain (no-lender) sign-in page.
+  tenantId   String?
+  // Cascade, never SET NULL: a lender's code must not turn into a staff code.
+  tenant     Tenant?   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   // Where the code was sent: an E.164 phone key (SMS) or a lower-cased email
   // address. Exactly one is set.
   phone      String?
@@ -928,4 +941,55 @@ model AiReview {
 
   @@index([tenantId, applicationId])
   @@index([tenantId, borrowerId])
+}
+
+/**
+ * What a new client told us about themselves when their account was created,
+ * before the lender has a borrower record for them. Prefills their application
+ * and is how a second sign-up by the same person is caught: the ID number is
+ * unique per lender among profiles, and both ID and phone are checked against
+ * borrowers and applications too. Money-free; never shown to staff as a record.
+ */
+model ClientProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  firstName   String
+  lastName    String
+  idNumber    String
+  // ISO YYYY-MM-DD, as on the application.
+  dateOfBirth String
+  phone       String
+  // E.164 form of `phone` (domain `phoneKey`). Not a sign-in identity: it is
+  // unverified, so it never becomes `User.phone`.
+  phoneKey    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, idNumber])
+  @@index([tenantId, phoneKey])
+}
+
+/**
+ * A client's unfinished application, saved as they type so they can come back
+ * to it (on any device). One per login; deleted when they submit. `data` is the
+ * form's values without signatures, consents or files, which are given afresh
+ * on submit; validated loosely by the domain's `applicationDraftSchema`, since
+ * a draft is by definition incomplete.
+ */
+model ApplicationDraft {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id])
+  data      Json
+  // The step the client was on (0-based), to reopen where they left off.
+  step      Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
 }

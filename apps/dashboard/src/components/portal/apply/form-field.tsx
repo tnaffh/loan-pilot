@@ -14,7 +14,7 @@ interface FormFieldProps {
   children: ReactNode;
 }
 
-/** Label + control + helper text + error, with consistent landing-page spacing. */
+/** Label + control + helper text + error, with the application form's spacing; `data-field-error` lets the form find the first problem to focus. */
 export const FormField = ({
   label,
   htmlFor,

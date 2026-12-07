@@ -1,7 +1,9 @@
 # 0008. Clients sign in without passwords and are identified per lender
 
-**Status:** Accepted (November 2026). Extends the SMS-code sign-in built for the mobile app
-in September 2026.
+**Status:** Accepted (November 2026), amended by
+[0012](0012-one-sign-in-and-client-self-registration.md): codes now also go to people the
+lender does not know yet, who get a new client account. Extends the SMS-code sign-in built
+for the mobile app in September 2026.
 
 ## Context
 

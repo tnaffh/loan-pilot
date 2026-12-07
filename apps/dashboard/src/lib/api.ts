@@ -1,4 +1,10 @@
 import type {
+  AccountExistsError,
+  AccountOption,
+  ClaimRequestInput,
+  ClaimVerifyInput,
+  ClientProfileInput,
+  PortalMe,
   LoginInput,
   PublicSite,
   SessionUser,
@@ -24,6 +30,8 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly issues: ValidationIssue[] = [],
+    /** The parsed error body, for errors that carry more than a message (409 account_exists). */
+    readonly body: unknown = null,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -63,7 +71,7 @@ export const apiFetch = async <T>(path: string, options: RequestOptions = {}): P
     const message = data && typeof data.message === 'string' ? data.message : response.statusText;
     const issues = data && Array.isArray(data.issues) ? data.issues : [];
 
-    throw new ApiError(message, response.status, issues);
+    throw new ApiError(message, response.status, issues, data);
   }
 
   return data;
@@ -209,12 +217,19 @@ export const fetchSignInMethods = (): Promise<SiteSignInMethods> =>
 /** Where a one-time sign-in code goes: exactly one of the two. */
 export type CodeDestination = { email: string } | { phone: string };
 
-/** Ask for a client sign-in code. Always resolves: the API never says whether the address is known. */
-export const requestSignInCode = (tenant: string, destination: CodeDestination): Promise<null> =>
+/**
+ * Ask for a sign-in code. `tenant` is the lender whose sign-in page this is, or
+ * null on the plain page (codes then go only to existing accounts). Always
+ * resolves: the API never says whether the address is known.
+ */
+export const requestSignInCode = (
+  tenant: string | null,
+  destination: CodeDestination,
+): Promise<null> =>
   apiFetch<null>('/auth/otp/request', { method: 'POST', body: destination, tenant });
 
 export const verifySignInCode = (
-  tenant: string,
+  tenant: string | null,
   destination: CodeDestination,
   code: string,
 ): Promise<LoginResponse> =>
@@ -227,3 +242,62 @@ export const verifySignInCode = (
 /** Where "Continue with Google" sends the browser; `tenant` lets clients of that lender in. */
 export const googleSignInUrl = (tenant?: string | null): string =>
   `${API_URL}/auth/google${tenant ? `?tenant=${encodeURIComponent(tenant)}` : ''}`;
+
+// ----- client portal --------------------------------------------------------
+
+export const fetchPortalMe = (token: string): Promise<PortalMe> =>
+  apiFetch<PortalMe>('/portal/me', { token });
+
+export const saveClientProfile = (token: string, input: ClientProfileInput): Promise<PortalMe> =>
+  apiFetch<PortalMe>('/portal/profile', { method: 'PUT', body: input, token });
+
+export const requestAccountClaim = (token: string, input: ClaimRequestInput): Promise<null> =>
+  apiFetch<null>('/portal/claim/request', { method: 'POST', body: input, token });
+
+export const verifyAccountClaim = (
+  token: string,
+  input: ClaimVerifyInput,
+): Promise<LoginResponse> =>
+  apiFetch<LoginResponse>('/portal/claim/verify', { method: 'POST', body: input, token });
+
+/** The 409 body of a sign-up whose details belong to an existing account, if this is one. */
+export const accountExistsOf = (error: unknown): AccountExistsError | null => {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const body = error.body;
+
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'code' in body &&
+    body.code === 'account_exists' &&
+    'contacts' in body &&
+    Array.isArray(body.contacts)
+  ) {
+    return {
+      code: 'account_exists',
+      message: 'message' in body && typeof body.message === 'string' ? body.message : '',
+      contacts: body.contacts.filter(
+        (contact): contact is AccountExistsError['contacts'][number] =>
+          typeof contact === 'object' &&
+          contact !== null &&
+          'channel' in contact &&
+          (contact.channel === 'email' || contact.channel === 'phone') &&
+          'masked' in contact &&
+          typeof contact.masked === 'string',
+      ),
+    };
+  }
+
+  return null;
+};
+
+// ----- switching between a person's accounts --------------------------------
+
+export const fetchAccounts = (token: string): Promise<AccountOption[]> =>
+  apiFetch<AccountOption[]>('/auth/accounts', { token });
+
+export const switchAccount = (
+  token: string,
+  target: { userId: string } | { tenantSlug: string },
+): Promise<LoginResponse> =>
+  apiFetch<LoginResponse>('/auth/switch', { method: 'POST', body: target, token });

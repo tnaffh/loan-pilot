@@ -3,11 +3,20 @@
 import { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LogOut } from 'lucide-react';
+import { LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { useTheme } from 'next-themes';
 import type { SessionUser } from '@loan-pilot/domain';
-import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { SwitchAccountItems } from '@/components/account-switcher';
 import { InitialsAvatar } from '@/components/initials-avatar';
-import { ModeToggle } from '@/components/mode-toggle';
 import { useAuth } from '@/lib/auth-context';
 import { useTenantBranding } from '@/lib/tenant-theme';
 
@@ -20,13 +29,15 @@ export const PortalShell = ({
   children: React.ReactNode;
 }) => {
   const { logout } = useAuth();
+  const { setTheme } = useTheme();
   const branding = useTenantBranding();
   const pathname = usePathname();
   const router = useRouter();
-  const outside = pathname !== '/';
+  // The portal is the home page plus the application form.
+  const outside = pathname !== '/' && pathname !== '/apply' && !pathname.startsWith('/apply/');
 
-  // The portal is a single page. Staff screens under other routes are not for
-  // clients (the API would refuse or scope them anyway), so send them home.
+  // Staff screens under other routes are not for clients (the API would refuse
+  // or scope them anyway), so send them home.
   useEffect(() => {
     if (outside) router.replace('/');
   }, [outside, router]);
@@ -41,13 +52,43 @@ export const PortalShell = ({
             </span>
             <span className="text-sm font-semibold">{branding?.name ?? 'LoanPilot'}</span>
           </Link>
-          <div className="flex items-center gap-2">
-            <ModeToggle />
-            <InitialsAvatar name={user.name} />
-            <Button variant="outline" size="icon-sm" onClick={logout} aria-label="Sign out">
-              <LogOut />
-            </Button>
-          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="Account menu"
+              className="rounded-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40"
+            >
+              <InitialsAvatar name={user.name || user.email || '?'} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="truncate text-sm font-medium text-foreground">
+                    {user.name || 'Your account'}
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    {user.email || user.phone || branding?.name}
+                  </div>
+                </DropdownMenuLabel>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <SwitchAccountItems />
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => setTheme('light')}>
+                  <Sun /> Light
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setTheme('dark')}>
+                  <Moon /> Dark
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setTheme('system')}>
+                  <Monitor /> System
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={logout}>
+                <LogOut /> Sign out
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </header>
       <main className="mx-auto w-full max-w-[940px] px-4 py-6 sm:px-6 print:max-w-none print:p-0">

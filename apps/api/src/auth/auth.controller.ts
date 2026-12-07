@@ -15,7 +15,6 @@ import { ConfigService } from '@nestjs/config';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import {
-  TenantStatus,
   acceptInviteSchema,
   changePasswordSchema,
   forgotPasswordSchema,
@@ -31,11 +30,15 @@ import {
   type OtpVerifyInput,
   type ResetPasswordInput,
   type SessionUser,
+  type SwitchAccountInput,
+  type AccountOption,
+  switchAccountSchema,
 } from '@loan-pilot/domain';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { TenantsService } from '../tenants/tenants.service';
 import { AuthService, type LoginResponse } from './auth.service';
 import { OtpService } from './otp.service';
+import { IdentityService } from './identity.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { GoogleAuthGuard } from './google-auth.guard';
 import { CurrentUser } from './current-user.decorator';
@@ -49,6 +52,7 @@ export class AuthController {
     private readonly tenants: TenantsService,
     private readonly config: ConfigService,
     private readonly googleGuard: GoogleAuthGuard,
+    private readonly identity: IdentityService,
   ) {}
 
   @Post('login')
@@ -70,12 +74,15 @@ export class AuthController {
     @Body(new ZodValidationPipe(otpRequestSchema)) body: OtpRequestInput,
     @Headers('x-tenant') tenantSlug?: string,
   ): Promise<void> {
-    const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
-
     if (body.email) {
+      // Email codes name a lender only when the sign-in page does: the plain
+      // page signs in existing accounts and never creates a client of a
+      // default lender.
+      const tenant = tenantSlug ? await this.tenants.resolveForPublicRequest(tenantSlug) : null;
+
       await this.otp.requestByEmail(tenant, body.email);
     } else if (body.phone) {
-      await this.otp.request(tenant, body.phone);
+      await this.otp.request(await this.tenants.resolveForPublicRequest(tenantSlug), body.phone);
     }
   }
 
@@ -87,11 +94,32 @@ export class AuthController {
     @Body(new ZodValidationPipe(otpVerifySchema)) body: OtpVerifyInput,
     @Headers('x-tenant') tenantSlug?: string,
   ): Promise<LoginResponse> {
+    if (body.email) {
+      const tenant = tenantSlug ? await this.tenants.resolveForPublicRequest(tenantSlug) : null;
+
+      return this.otp.verifyByEmail(tenant, body.email, body.code);
+    }
+
     const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
 
-    return body.email
-      ? this.otp.verifyByEmail(tenant.id, body.email, body.code)
-      : this.otp.verify(tenant.id, body.phone ?? '', body.code);
+    return this.otp.verify(tenant.id, body.phone ?? '', body.code);
+  }
+
+  /** Every workspace the signed-in person can switch to (staff, client portals). */
+  @Get('accounts')
+  @UseGuards(JwtAuthGuard)
+  accounts(@CurrentUser() user: SessionUser): Promise<AccountOption[]> {
+    return this.identity.accounts(user);
+  }
+
+  @Post('switch')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  switchAccount(
+    @CurrentUser() user: SessionUser,
+    @Body(new ZodValidationPipe(switchAccountSchema)) body: SwitchAccountInput,
+  ): Promise<LoginResponse> {
+    return this.identity.switchAccount(user, body);
   }
 
   @Get('me')
@@ -130,42 +158,20 @@ export class AuthController {
       return;
     }
 
-    const staff = await this.auth.handleOAuth(req.user);
+    const tenant = state.tenant ? await this.tenants.findBySlug(state.tenant) : null;
 
-    if (staff.ok) {
-      succeed(staff.token);
-
-      return;
-    }
-
-    // Not a staff account: try the Google address as a client of the lender
-    // whose sign-in page started the flow.
-    if (staff.error !== 'not_invited' || !state.tenant) {
-      fail(staff.error);
+    if (state.tenant && !tenant) {
+      fail('oauth');
 
       return;
     }
 
-    if (!req.user.emailVerified) {
-      fail('email_unverified');
+    const result = await this.identity.signInVerifiedEmail(req.user.email, tenant, req.user);
 
-      return;
-    }
-
-    const tenant = await this.tenants.findBySlug(state.tenant);
-
-    if (!tenant || tenant.status === TenantStatus.Suspended) {
-      fail('tenant_suspended');
-
-      return;
-    }
-
-    const client = await this.otp.signInVerifiedEmail(tenant.id, req.user.email);
-
-    if (client) {
-      succeed(client.accessToken);
+    if (result.ok) {
+      succeed(result.session.accessToken);
     } else {
-      fail('not_a_client');
+      fail(result.error);
     }
   }
 

@@ -1,6 +1,8 @@
 # 0007. One portal host for every tenant, branded per tenant at sign-in
 
-**Status:** Accepted (November 2026)
+**Status:** Accepted (November 2026); sign-in page amended by
+[0012](0012-one-sign-in-and-client-self-registration.md): there is no longer a client/staff
+choice, and the page is a centred card
 
 ## Context
 

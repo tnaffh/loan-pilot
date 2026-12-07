@@ -1,8 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowRight,
+  FilePen,
+  FilePlus2,
   Check,
   ExternalLink,
   Mail,
@@ -11,10 +15,15 @@ import {
   Printer,
 } from 'lucide-react';
 import {
+  APPLICATION_STEPS,
   InterestMethod,
   LoanStatus,
   formatNad,
   isInstalmentSettled,
+  parseApplicationDraft,
+  toCents,
+  type ApplicationDraftView,
+  type PortalMe,
   type PublicSite,
 } from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
@@ -22,7 +31,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { StatusBadge } from '@/components/status-badge';
-import { fetchPublicSite } from '@/lib/api';
+import { Onboarding } from '@/components/portal/onboarding';
+import { useRouter } from 'next/navigation';
+import { apiFetch, fetchPublicSite } from '@/lib/api';
+import { consumeNext } from '@/lib/next-path';
 import { useAuth } from '@/lib/auth-context';
 import { useApi } from '@/lib/use-api';
 import { formatDate } from '@/lib/format';
@@ -140,12 +152,12 @@ const ContactCard = ({ site, overdue }: { site: PublicSite | null; overdue: bool
         ) : null}
         {site.siteUrl ? (
           <Button
-            variant="outline"
+            variant="ghost"
             nativeButton={false}
-            render={<a href={`${site.siteUrl}/apply`} target="_blank" rel="noreferrer" />}
+            render={<a href={site.siteUrl} target="_blank" rel="noreferrer" />}
           >
             <ExternalLink />
-            Apply for another loan
+            {site.name} website
           </Button>
         ) : null}
       </CardContent>
@@ -153,35 +165,155 @@ const ContactCard = ({ site, overdue }: { site: PublicSite | null; overdue: bool
   );
 };
 
+const APPLICATION_STATUS_LABEL: Record<string, string> = {
+  pending: 'Received',
+  review: 'Being reviewed',
+  approved: 'Approved',
+  declined: 'Not approved',
+};
+
+/** Where an application has got to: received → reviewed → decided. */
+const ApplicationTracker = ({ application }: { application: MyApplication }) => {
+  const decided = application.status === 'approved' || application.status === 'declined';
+  const stages = [
+    { label: 'Received', date: application.submittedAt, done: true },
+    {
+      label: 'Being reviewed',
+      date: null,
+      done: decided || application.status === 'review',
+    },
+    {
+      label: application.status === 'declined' ? 'Not approved' : 'Decision',
+      date: application.decidedAt,
+      done: decided,
+    },
+  ];
+
+  return (
+    <ol className="mt-4 grid grid-cols-3 gap-2" aria-label="Application progress">
+      {stages.map((stage, index) => (
+        <li key={stage.label} className="space-y-1.5">
+          <span
+            className={cn(
+              'block h-1.5 rounded-full',
+              stage.done
+                ? index === 2 && application.status === 'declined'
+                  ? 'bg-muted-foreground/50'
+                  : 'bg-emerald-500'
+                : 'bg-muted',
+            )}
+          />
+          <span
+            className={cn(
+              'block text-xs',
+              stage.done ? 'font-medium text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            {stage.label}
+          </span>
+          {stage.date && stage.done ? (
+            <span className="block text-xs text-muted-foreground">{formatDate(stage.date)}</span>
+          ) : null}
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+/** Every application the client has made, newest first, with where each one stands. */
 const Applications = ({ applications }: { applications: MyApplication[] }) => (
   <Card>
     <CardHeader>
       <CardTitle>Your applications</CardTitle>
+      <CardDescription>
+        What you have applied for and where each application stands.
+      </CardDescription>
     </CardHeader>
     <CardContent>
       <ul className="divide-y">
         {applications.map((application) => (
-          <li key={application.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium capitalize">
-                {application.type} loan · {formatNad(application.amount)}
+          <li key={application.id} className="py-4 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-sm font-medium capitalize">
+                  {application.type} loan · {formatNad(application.amount)}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {application.termMonths} {application.termMonths === 1 ? 'month' : 'months'}
+                  {application.quotedInstalment
+                    ? ` · about ${formatNad(application.quotedInstalment)} a month`
+                    : ''}
+                  {' · '}Ref {application.id.slice(-6).toUpperCase()}
+                </div>
               </div>
-              <div className="text-xs text-muted-foreground">
-                Submitted {formatDate(application.submittedAt)}
-              </div>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {application.status === 'declined' && application.declineReason
-                  ? application.declineReason
-                  : (APPLICATION_COPY[application.status] ?? '')}
-              </p>
+              <span
+                className={cn(
+                  'rounded-full px-2.5 py-0.5 text-xs font-medium',
+                  application.status === 'approved'
+                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : application.status === 'declined'
+                      ? 'bg-muted text-muted-foreground'
+                      : 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
+                )}
+              >
+                {APPLICATION_STATUS_LABEL[application.status] ?? application.status}
+              </span>
             </div>
-            <StatusBadge value={application.status} />
+            <ApplicationTracker application={application} />
+            <p className="mt-3 text-sm text-muted-foreground">
+              {application.status === 'declined' && application.declineReason
+                ? application.declineReason
+                : (APPLICATION_COPY[application.status] ?? '')}
+            </p>
           </li>
         ))}
       </ul>
     </CardContent>
   </Card>
 );
+
+/** An application the client started and has not submitted yet. */
+const DraftCard = ({
+  draft,
+  onDiscard,
+}: {
+  draft: ApplicationDraftView;
+  onDiscard: () => void;
+}) => {
+  const values = parseApplicationDraft(draft.data);
+  const summary = [
+    values.loanType
+      ? `${values.loanType.charAt(0).toUpperCase()}${values.loanType.slice(1)} loan`
+      : null,
+    values.amount ? formatNad(toCents(values.amount)) : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <div className="flex flex-col gap-4 rounded-2xl border border-primary/25 bg-primary/5 p-5 sm:flex-row sm:items-center sm:p-6">
+      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <FilePen className="size-5" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <h2 className="font-semibold tracking-tight">Finish your application</h2>
+        <p className="mt-0.5 text-sm text-muted-foreground">
+          {summary ? `${summary} · ` : ''}step {draft.step + 1} of {APPLICATION_STEPS.length} ·
+          saved {formatDate(draft.updatedAt)}
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Button variant="ghost" onClick={onDiscard}>
+          Discard
+        </Button>
+        <Button nativeButton={false} render={<Link href="/apply" />}>
+          Continue
+          <ArrowRight />
+        </Button>
+      </div>
+    </div>
+  );
+};
 
 const LoanPanel = ({ loan }: { loan: LoanRow }) => {
   const { data: detail } = useApi<LoanDetail>(`/loans/${loan.id}`);
@@ -405,15 +537,76 @@ const LoanPanel = ({ loan }: { loan: LoanRow }) => {
   );
 };
 
+/** Shown to a client with nothing on the go: the way in to their first (or next) loan. */
+const ApplyPrompt = ({ lender, first }: { lender: string; first: boolean }) => (
+  <div className="flex flex-col items-start gap-4 rounded-2xl border bg-card p-6 sm:flex-row sm:items-center sm:p-8">
+    <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+      <FilePlus2 className="size-6" />
+    </span>
+    <div className="flex-1">
+      <h2 className="text-lg font-semibold tracking-tight">
+        {first ? `Apply for your first loan with ${lender}` : 'Need another loan?'}
+      </h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        It takes about five minutes. Have your ID, latest payslip and three months of bank
+        statements ready.
+      </p>
+    </div>
+    <Button nativeButton={false} render={<Link href="/apply" />}>
+      Start an application
+      <ArrowRight />
+    </Button>
+  </div>
+);
+
 /** The client portal: one page with a client's loans, schedule, statement and applications. */
 export const BorrowerHome = () => {
-  const { user } = useAuth();
-  const { data: loans, loading } = useApi<LoanRow[]>('/loans');
-  const { data: applications } = useApi<MyApplication[]>('/applications/mine');
+  const router = useRouter();
+  const { user, token, loginWithToken } = useAuth();
+  const { data: me, refresh: refreshMe } = useApi<PortalMe>('/portal/me');
+  const { data: draft, refresh: refreshDraft } = useApi<ApplicationDraftView | null>(
+    me && !me.needsProfile ? '/portal/draft' : null,
+  );
+  const { data: loans, loading } = useApi<LoanRow[]>(me && !me.needsProfile ? '/loans' : null);
+  const { data: applications } = useApi<MyApplication[]>(
+    me && !me.needsProfile ? '/applications/mine' : null,
+  );
   const site = useLender(user?.tenantSlug ?? null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const firstName = user?.name.split(' ')[0] ?? 'there';
+  if (!me) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-8 w-48" />
+        <Skeleton className="h-56 w-full rounded-2xl" />
+      </div>
+    );
+  }
+
+  if (me.needsProfile) {
+    return (
+      <Onboarding
+        me={me}
+        site={site}
+        onDone={() => {
+          refreshMe();
+
+          // The session still carries the empty name the account was created with.
+          if (token) void loginWithToken(token);
+
+          // Carry on to where they were going (usually the application form,
+          // with the loan they chose on the lender's site).
+          const next = consumeNext();
+
+          if (next !== '/') router.replace(next);
+        }}
+      />
+    );
+  }
+
+  const firstName =
+    me.borrower?.firstName ?? me.profile?.firstName ?? user?.name.split(' ')[0] ?? '';
+  const lender = site?.name ?? 'your lender';
 
   if (loading || !loans) {
     return (
@@ -431,23 +624,31 @@ export const BorrowerHome = () => {
       (b.disbursedAt ?? '').localeCompare(a.disbursedAt ?? ''),
   );
   const selected = ordered.find((loan) => loan.id === selectedId) ?? ordered[0] ?? null;
-  // Approved applications have become loans; show the ones still in motion.
-  const openApplications = (applications ?? []).filter(
-    (application) => application.status !== 'approved',
+  const allApplications = applications ?? [];
+  const openApplications = allApplications.filter(
+    (application) => application.status !== 'approved' && application.status !== 'declined',
   );
   const anyOverdue = ordered.some(
     (loan) => isOpen(loan) && loan.balance > 0 && daysPast(loan.nextDueAt) > 0,
   );
+  const hasOpenLoan = ordered.some(isOpen);
+  const inProgress = openApplications.length > 0;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Hello, {firstName}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {selected
-            ? `Your account with ${site?.name ?? 'your lender'}.`
-            : 'You have no loans with us yet.'}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {firstName ? `Hello, ${firstName}` : 'Hello'}
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">Your account with {lender}.</p>
+        </div>
+        {selected && !inProgress && !draft ? (
+          <Button variant="outline" nativeButton={false} render={<Link href="/apply" />}>
+            <FilePlus2 />
+            Apply for a loan
+          </Button>
+        ) : null}
       </div>
 
       {ordered.length > 1 ? (
@@ -479,16 +680,27 @@ export const BorrowerHome = () => {
         </div>
       ) : null}
 
+      {draft ? (
+        <DraftCard
+          draft={draft}
+          onDiscard={() => {
+            void apiFetch('/portal/draft', { method: 'DELETE', token })
+              .catch(() => undefined)
+              .then(() => refreshDraft());
+          }}
+        />
+      ) : null}
+
+      {inProgress ? <Applications applications={allApplications} /> : null}
+
       {selected ? <LoanPanel key={selected.id} loan={selected} /> : null}
 
-      {openApplications.length > 0 ? <Applications applications={openApplications} /> : null}
+      {!hasOpenLoan && !inProgress && !draft ? (
+        <ApplyPrompt lender={lender} first={ordered.length === 0 && allApplications.length === 0} />
+      ) : null}
 
-      {!selected && openApplications.length === 0 ? (
-        <Card>
-          <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            When you apply for a loan, you can follow it here.
-          </CardContent>
-        </Card>
+      {allApplications.length > 0 && !inProgress ? (
+        <Applications applications={allApplications} />
       ) : null}
 
       <ContactCard site={site} overdue={anyOverdue} />

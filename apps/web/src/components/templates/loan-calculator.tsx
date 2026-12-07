@@ -162,7 +162,11 @@ export const LoanCalculator = ({
       </div>
 
       <Link
-        href="/apply"
+        href={`/apply?${new URLSearchParams({
+          type,
+          amount: String(amount),
+          term: String(termMonths),
+        }).toString()}`}
         className={cn(
           'mt-5 flex h-11 items-center justify-center rounded-lg bg-primary px-5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90',
           buttonClassName,
