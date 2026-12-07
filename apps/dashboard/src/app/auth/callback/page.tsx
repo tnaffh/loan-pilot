@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
+import { consumeNext } from '@/lib/next-path';
 
 const Callback = () => {
   const router = useRouter();
@@ -31,7 +32,7 @@ const Callback = () => {
     }
 
     loginWithToken(token)
-      .then(() => router.replace('/'))
+      .then(() => router.replace(consumeNext()))
       .catch(() => router.replace('/login?error=oauth'));
   }, [params, loginWithToken, router]);
 

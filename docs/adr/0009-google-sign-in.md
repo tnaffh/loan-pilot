@@ -1,6 +1,8 @@
 # 0009. One Google OAuth client; tenant carried in signed state; token returned in the fragment
 
-**Status:** Accepted (November 2026)
+**Status:** Accepted (November 2026); who a Google sign-in becomes is now decided by the
+same rules as an emailed code ([0012](0012-one-sign-in-and-client-self-registration.md)),
+so an unknown verified Google address on a lender's page becomes a new client
 
 ## Context
 

@@ -40,15 +40,19 @@ export class DocumentsService {
     private readonly storage: StorageService,
   ) {}
 
-  /** Attach an uploaded file to an application owned by the resolved tenant. */
+  /**
+   * Attach an uploaded file to an application. With `userId` (a client uploading
+   * to their own application) the application must belong to that login.
+   */
   async createForApplication(
     tenantId: string,
     applicationId: string,
     kind: string,
     file: Express.Multer.File,
+    userId?: string,
   ): Promise<Document> {
     const application = await this.prisma.loanApplication.findFirst({
-      where: { id: applicationId, tenantId },
+      where: { id: applicationId, tenantId, ...(userId ? { userId } : {}) },
       select: { id: true },
     });
 

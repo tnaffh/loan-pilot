@@ -68,7 +68,11 @@ export const PaydayCalculator = ({ tenant }: { tenant: string }) => {
           </div>
         </div>
 
-        <Button className="w-full" nativeButton={false} render={<Link href="/apply" />}>
+        <Button
+          className="w-full"
+          nativeButton={false}
+          render={<Link href={`/apply?type=payday&amount=${amount}&term=1`} />}
+        >
           Start my application
         </Button>
 

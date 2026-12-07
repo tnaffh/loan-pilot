@@ -42,11 +42,12 @@ Apps depend on the domain; the domain depends on nothing internal.
 
 | Module | What it does |
 | --- | --- |
-| `auth` | Password sign-in, staff invitations, password reset; **client sign-in by one-time code (SMS or email)**; **Google sign-in for staff and clients** with signed state; live per-request session (role, permissions, disabled users and suspended tenants take effect immediately) |
+| `auth` | One sign-in flow for everyone ([ADR 0012](adr/0012-one-sign-in-and-client-self-registration.md)): emailed or texted one-time code, Google, or a staff password; `IdentityService` decides from the verified email whether the person is staff, an existing client or a new client; account listing and switching for people with several accounts; staff invitations, password reset; live per-request session |
+| `portal` | The signed-in client's details (`GET /portal/me`, `PUT /portal/profile`), their unfinished application (`GET/PUT/DELETE /portal/draft`), duplicate-account detection, and joining a new login to an existing account with a code sent to the contact on file (`/portal/claim/*`) |
 | `sites` | `GET /public/site?host=` (which lender a host belongs to), `GET /public/sites/:slug` (+ `/logo`), `GET /public/sign-in-methods`; `GET/PATCH /settings/site` (a lender's template and wording); dynamic CORS for tenant hosts |
 | `platform` | Platform operators only: list lenders with their book, **enrol a lender**, edit plan/status/custom domain, re-send the administrator's invitation |
 | `tenants` | Tenant resolution for public requests (`x-tenant`), branding for the signed-in user |
-| `applications`, `documents` | Public and staff-captured applications, document upload, approval (creates the borrower and the loan), a client's own applications |
+| `applications`, `documents` | Client applications (a client session is required) and staff-captured ones, document upload by the applying client, approval (creates the borrower and the loan), a client's own applications |
 | `borrowers` | Borrower records, addresses, bank accounts, merge, statement letters |
 | `loans`, `payments` | Quote, disburse, repayments, settle, waive, write off, cancel, change calculation method, monthly renewals (daily cron), statements |
 | `agreements` | Loan and collateral agreement PDFs with signatures, initials and stamp; emailed copies |
@@ -71,21 +72,19 @@ One deployment serves every lender, chosen by the request host
   (`src/components/rfs/`) is the bespoke multi-page Raccoons site and is exclusive to
   Raccoons. All show a live loan calculator priced against the lender's own rates.
 - **Platform page** (`src/components/platform/landing.tsx`) on the platform root domain.
-- **Apply form** (`src/components/site/apply-form.tsx`), on `/apply` for every lender: five
-  numbered steps; each step change scrolls to the top of the form and focuses its heading; a
-  blocked Continue focuses the first invalid field; date of birth is three fields (day,
-  month, year) and is filled in from a Namibian ID number; required documents are checked on
-  the step they belong to; a review summary before signing.
+- **`/apply`** redirects to the lender's sign-in with `next=/apply` (keeping the calculator's
+  amount, term and type): applying needs an account, and the form lives in the client portal.
 - A suspended lender's host shows a plain "unavailable" page; an unknown host is a 404.
 
 ## `apps/dashboard`
 
 One app, three experiences, chosen by role.
 
-- **Sign-in** (`/login`): lender-branded when reached with `?tenant=<slug>`
-  ([ADR 0007](adr/0007-one-portal-host.md)), with "I'm a client" (emailed or texted code,
-  Google) and "I work here" (password, Google). Invitation, forgot and reset pages share the
-  same shell.
+- **Sign-in** (`/login`): one centred card for everyone, lender-branded with `?tenant=<slug>`
+  ([ADR 0007](adr/0007-one-portal-host.md), [ADR 0012](adr/0012-one-sign-in-and-client-self-registration.md)).
+  Email then a one-time code, or Google, or a staff password; the API works out whether the
+  person is staff, a client or new. `?next=` (same-site paths only) says where to land.
+  Invitation, forgot and reset pages share the same card.
 - **Lender console**: Overview (four headline figures, cash flow, cash position, arrears
   ageing, instalments coming in, loans by status, worklists, a getting-started checklist for
   a new lender — [ADR 0011](adr/0011-dashboard-charts.md)), Loans and loan detail,
@@ -95,14 +94,19 @@ One app, three experiences, chosen by role.
   permissions.
 - **Platform console** (platform operators): Overview across lenders, **Lenders** (enrol,
   edit, suspend, custom domain, re-send invitation), Operators.
-- **Client portal** (role `borrower`): one page with the client's loans, what is owed and
-  when, repayment schedule, statement of account, applications in progress and the lender's
-  contact details. Clients are kept off staff routes.
+- **Client portal** (role `borrower`): a new client first gives their details (with the
+  "you already have an account" confirmation when they match an existing one); then one page
+  with their loans, what is owed and when, repayment schedule, statement of account,
+  every application they made with its status, a "finish your application" card for a saved
+  draft, an "apply for a loan" prompt and the lender's contact details; and `/apply`, the
+  five-step application form, prefilled from their details and saved as they type. A person who is
+  also staff somewhere switches between workspaces from the account menu.
 
 ## `apps/mobile`
 
 Expo borrower app for Raccoons: calculator, five-step application with camera documents and
-signature, SMS-code sign-in, loans, statement, profile. See `apps/mobile/AGENTS.md`. It names
+signature (signed-in only), SMS-code sign-in that also creates new accounts, loans,
+statement, profile. See `apps/mobile/AGENTS.md`. It names
 no tenant and so uses `DEFAULT_TENANT_SLUG`; SMS sign-in needs an SMS vendor (below).
 
 ## Running it
@@ -134,7 +138,6 @@ and [`DATABASE.md`](DATABASE.md#seed-data-development).
 - **Self-service enrolment**: deliberately absent ([ADR 0010](adr/0010-operator-led-enrolment.md)).
 - **Client portal**: clients cannot pay online or download agreement PDFs (document download
   is staff-only).
-- **Web apply form** has no draft autosave (the mobile app has).
 - **Mobile**: push reminders, EAS build profiles and store listings.
 - **Tests**: the API's unit tests mock Prisma; the e2e suite needs a database and is not run
   in CI. The web and dashboard apps have no automated tests.

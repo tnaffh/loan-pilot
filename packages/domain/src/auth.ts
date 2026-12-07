@@ -75,3 +75,64 @@ export const assignableRoles = (actorRole: UserRole): UserRole[] => {
 
   return [];
 };
+
+/** A client's details as entered at sign-up (GET /portal/me). */
+export interface ClientProfile {
+  firstName: string;
+  lastName: string;
+  idNumber: string;
+  dateOfBirth: string;
+  phone: string;
+}
+
+/** What the client portal needs to know about the signed-in client. */
+export interface PortalMe {
+  /** True until the client has given their details (or is linked to a borrower record). */
+  needsProfile: boolean;
+  profile: ClientProfile | null;
+  /** The email this login is verified for (prefills and locks the application's email). */
+  email: string | null;
+  /** The phone this login is verified for. */
+  phone: string | null;
+  /** The lender's borrower record, once there is one. */
+  borrower: {
+    firstName: string;
+    lastName: string;
+    idNumber: string;
+    phone: string;
+    email: string;
+  } | null;
+}
+
+/** One contact on an existing account, masked, offered for proving ownership. */
+export interface ClaimContact {
+  channel: 'email' | 'phone';
+  /** e.g. "h•••@e•••.na" or "••• ••• 4567". */
+  masked: string;
+  /** False when a code cannot be sent that way (no SMS vendor). */
+  available: boolean;
+}
+
+/** 409 body when sign-up details belong to an account that already exists. */
+export interface AccountExistsError {
+  code: 'account_exists';
+  message: string;
+  contacts: ClaimContact[];
+}
+
+/** Another workspace the signed-in person can switch to (GET /auth/accounts). */
+export interface AccountOption {
+  /** Null for a client portal not opened yet (switching creates the login). */
+  userId: string | null;
+  kind: 'staff' | 'platform' | 'client';
+  tenantSlug: string | null;
+  tenantName: string | null;
+  current: boolean;
+}
+
+/** A client's saved, unfinished application (GET /portal/draft). */
+export interface ApplicationDraftView {
+  data: Record<string, unknown>;
+  step: number;
+  updatedAt: string;
+}

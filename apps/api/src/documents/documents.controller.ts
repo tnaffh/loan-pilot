@@ -2,17 +2,21 @@ import {
   BadRequestException,
   Body,
   Controller,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Post,
   UploadedFile,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { DocumentKind } from '@loan-pilot/domain';
-import { TenantsService } from '../tenants/tenants.service';
+import { DocumentKind, UserRole, type SessionUser } from '@loan-pilot/domain';
+import { requireTenantId } from '../common/tenant';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { DocumentsService } from './documents.service';
 import { documentUploadOptions } from './upload.config';
 
@@ -26,22 +30,21 @@ interface DocumentDto {
 
 const DOCUMENT_KINDS = new Set<string>(Object.values(DocumentKind));
 
-/** Public document upload, mirroring the public apply endpoint's tenant resolution. */
+/** A client adds supporting documents to the application they just submitted. */
 @Controller('applications')
 export class DocumentsController {
-  constructor(
-    private readonly documents: DocumentsService,
-    private readonly tenants: TenantsService,
-  ) {}
+  constructor(private readonly documents: DocumentsService) {}
 
   @Post(':id/documents')
   @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.Borrower)
   @UseInterceptors(FileInterceptor('file', documentUploadOptions))
   async upload(
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body('kind') kind: string,
-    @Headers('x-tenant') tenantSlug?: string,
+    @CurrentUser() user: SessionUser,
   ): Promise<DocumentDto> {
     if (!file) {
       throw new BadRequestException('A file is required');
@@ -51,8 +54,13 @@ export class DocumentsController {
       throw new BadRequestException('Invalid document kind');
     }
 
-    const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
-    const document = await this.documents.createForApplication(tenant.id, id, kind, file);
+    const document = await this.documents.createForApplication(
+      requireTenantId(user),
+      id,
+      kind,
+      file,
+      user.id,
+    );
 
     return {
       id: document.id,

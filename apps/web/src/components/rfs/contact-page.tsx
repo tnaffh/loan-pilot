@@ -87,7 +87,8 @@ export const RfsContactPage = () => {
           <CardContent className="flex h-full flex-col justify-center gap-4 py-8 text-center">
             <h2 className="text-2xl">Prefer to get started now?</h2>
             <p className="text-muted-foreground">
-              Apply online in about five minutes and we will come back with a transparent offer.
+              Create your account and apply online in about five minutes. We will come back with a
+              transparent offer.
             </p>
             <Button
               size="lg"

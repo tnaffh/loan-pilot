@@ -1,5 +1,7 @@
 'use client';
 
+'use no memo';
+
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -7,6 +9,7 @@ import {
   useFieldArray,
   useForm,
   useWatch,
+  type DefaultValues,
   type FieldErrors,
   type FieldPath,
 } from 'react-hook-form';
@@ -42,7 +45,13 @@ import {
   parseNamibianId,
   MAX_FILES_PER_DOCUMENT_SLOT,
   toCents,
+  quoteWithPricing,
+  DRAFT_EXCLUDED_KEYS,
+  parseApplicationDraft,
+  type ApplicationDraftView,
   type CreateApplicationInput,
+  type PortalMe,
+  type PricingConfig,
 } from '@loan-pilot/domain';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -59,17 +68,23 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { PhotoUpload } from '@/components/ui/photo-upload';
-import { DateOfBirthField } from '@/components/site/date-of-birth-field';
-import { FormField } from '@/components/site/form-field';
-import { TermsContent } from '@/components/site/terms-content';
+import { DateOfBirthField } from '@/components/date-of-birth-field';
+import { TermsContent } from '@/components/applications/terms-content';
+import { FormField } from '@/components/portal/apply/form-field';
+import type { ApplyFormProduct, ApplyStart } from '@/components/portal/apply/products';
 import { cn } from '@/lib/utils';
-import {
-  ApiError,
-  submitApplication,
-  uploadApplicationDocument,
-  type ApplicationResult,
-} from '@/lib/api';
-import { computeQuote, fetchPricingConfig, type PricingConfig } from '@/lib/pricing';
+import { ApiError, apiFetch, uploadDocument } from '@/lib/api';
+
+/** POST /applications — note: this one reports money in major N$ units. */
+interface ApplicationResult {
+  id: string;
+  status: string;
+  affordability: 'pass' | 'review' | 'fail';
+  affordabilityRatio: number;
+  quotedTotal: number;
+  quotedInstalment: number;
+  submittedAt: string;
+}
 
 const STEPS = APPLICATION_STEPS;
 const STEP_FIELDS = APPLICATION_STEP_FIELDS;
@@ -77,29 +92,84 @@ const DOCUMENT_SLOTS = APPLICATION_DOCUMENT_SLOTS;
 /** The step that holds the supporting documents ("References & docs"). */
 const DOCUMENTS_STEP = 3;
 
-/** A loan type offered on the form, in the lender's own words. */
-export interface ApplyFormProduct {
-  type: LoanType;
-  title: string;
-  /** One short line under the title, e.g. "1–5 months · no collateral". */
-  note: string;
-}
-
 interface ApplyFormProps {
-  /** Slug of the lender the application is for (sent as `x-tenant`). */
+  /** Slug of the client's lender (for its public pricing). */
   tenant: string;
+  /** The client's session token: an application belongs to the signed-in client. */
+  token: string;
   products: readonly ApplyFormProduct[];
+  /** What the portal knows about the client, to prefill their details. */
+  me: PortalMe;
+  /** Loan choices carried from the lender's calculator. */
+  start: ApplyStart;
+  /** The client's saved, unfinished application, to carry on from. */
+  draft: ApplicationDraftView | null;
+  /** Throw the draft away and start again with a blank form. */
+  onStartOver: () => void;
 }
 
-export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
-  const [step, setStep] = useState(0);
+type SaveState = 'idle' | 'saving' | 'saved' | 'failed';
+
+const EXCLUDED_FROM_DRAFT: ReadonlySet<string> = new Set(DRAFT_EXCLUDED_KEYS);
+
+/** Save the form as the client's draft: their answers, never signatures or consents. */
+const saveDraft = (
+  token: string,
+  values: Record<string, unknown>,
+  step: number,
+): Promise<ApplicationDraftView> =>
+  apiFetch<ApplicationDraftView>('/portal/draft', {
+    method: 'PUT',
+    body: {
+      data: Object.fromEntries(
+        Object.entries(values).filter(([key]) => !EXCLUDED_FROM_DRAFT.has(key)),
+      ),
+      step,
+    },
+    token,
+  });
+
+const TIME_FORMAT = new Intl.DateTimeFormat('en-NA', { hour: '2-digit', minute: '2-digit' });
+const DAY_FORMAT = new Intl.DateTimeFormat('en-NA', { day: 'numeric', month: 'long' });
+
+/** How long typing must pause before the draft is saved. */
+const SAVE_DELAY_MS = 1500;
+
+/** The lender's public pricing, or null so the estimate falls back to a fee-less one. */
+const fetchPricing = (tenant: string): Promise<PricingConfig | null> =>
+  apiFetch<PricingConfig>('/applications/pricing', { tenant }).catch(() => null);
+
+/**
+ * The loan application, inside the client portal. It is the public sites' old
+ * form: same five steps and checks, shared with the mobile app through the
+ * domain. Being signed in, the client's details are prefilled from their
+ * account and the email they signed in with is fixed.
+ */
+export const ApplyForm = ({
+  tenant,
+  token,
+  products,
+  me,
+  start,
+  draft,
+  onStartOver,
+}: ApplyFormProps) => {
+  const saved = draft ? parseApplicationDraft(draft.data) : null;
+  const resumeStep = draft ? Math.min(Math.max(draft.step, 0), APPLICATION_STEPS.length - 1) : 0;
+  const [step, setStep] = useState(resumeStep);
   // The furthest step reached, so the stepper only lets people go back to
   // steps they have already been through.
-  const [furthest, setFurthest] = useState(0);
+  const [furthest, setFurthest] = useState(resumeStep);
+  const [saveState, setSaveState] = useState<SaveState>(draft ? 'saved' : 'idle');
+  const [savedAt, setSavedAt] = useState<string | null>(draft?.updatedAt ?? null);
+  const saveTimer = useRef<number | null>(null);
+  // Once submitted, nothing may re-save the draft the API has just removed.
+  const submitted = useRef(false);
   // True while the date of birth on the form is the one read from the ID number.
   const [dobFromId, setDobFromId] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const mounted = useRef(false);
+  // The step (and outcome) last scrolled to; the first render is not a change.
+  const shownView = useRef<string | null>(null);
   const [result, setResult] = useState<ApplicationResult | null>(null);
   // Several files per slot: a statement often comes as one PDF per month.
   const [docs, setDocs] = useState<Partial<Record<DocumentKind, File[]>>>({});
@@ -109,63 +179,92 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
   const [pricing, setPricing] = useState<PricingConfig | null>(null);
 
   useEffect(() => {
-    fetchPricingConfig(tenant).then(setPricing);
+    fetchPricing(tenant).then(setPricing);
   }, [tenant]);
+
+  const person = me.borrower ?? me.profile;
+  const initialType =
+    start.type && products.some((product) => product.type === start.type)
+      ? start.type
+      : (products[0]?.type ?? LoanType.Payday);
+  // Locked to the login: it is how the client signs in and is reached.
+  const emailLocked = Boolean(me.email);
+
+  const blank = {
+    loanType: initialType,
+    amount: start.amount ?? 5000,
+    termMonths: initialType === LoanType.Payday ? 1 : (start.termMonths ?? 1),
+    purpose: '',
+    purposeCategory: undefined,
+    firstName: person?.firstName ?? '',
+    lastName: person?.lastName ?? '',
+    idNumber: person?.idNumber ?? '',
+    dateOfBirth: me.profile?.dateOfBirth ?? '',
+    phone: person?.phone ?? me.phone ?? '',
+    email: me.email ?? me.borrower?.email ?? '',
+    address: {
+      label: 'Residential',
+      street: '',
+      suburb: '',
+      city: '',
+      region: '',
+      country: 'Namibia',
+    },
+    postalSameAsResidential: true,
+    // Left undefined so the optional postal address doesn't validate an empty
+    // object while it's hidden; it's populated only when the box is unticked.
+    postalAddress: undefined,
+    maritalStatus: '',
+    gender: undefined,
+    employmentType: EmploymentType.PermanentlyEmployed,
+    employer: '',
+    employerPhone: '',
+    employerAddress: '',
+    employeeNo: '',
+    occupation: '',
+    monthlyIncome: 0,
+    bankAccount: {
+      bankName: '',
+      accountNumber: '',
+      branchName: '',
+      branchCode: '',
+      accountHolderName: '',
+      accountType: 'Savings',
+    },
+    // Only the first reference is required; a second is optional (added on demand).
+    references: [{ name: '', phone: '' }],
+    // Undefined while hidden so the optional collateral object isn't validated
+    // for non-collateral loans; required-when-collateral is enforced in zod.
+    collateral: undefined,
+    tcVersion: TERMS_VERSION,
+    signature: { dataUrl: '' },
+    initials: { dataUrl: '' },
+    // consent & tcAccepted intentionally omitted — default unchecked so the gates are
+    // real, and a draft never keeps them.
+  } satisfies DefaultValues<CreateApplicationInput>;
+  // A saved draft wins over the prefill, except the email that is the login.
+  const initial: DefaultValues<CreateApplicationInput> = saved
+    ? {
+        ...blank,
+        ...saved,
+        address: { ...blank.address, ...saved.address },
+        bankAccount: { ...blank.bankAccount, ...saved.bankAccount },
+        references: (saved.references?.length ? saved.references : blank.references).map(
+          (reference) => ({ name: reference.name ?? '', phone: reference.phone ?? '' }),
+        ),
+        email: emailLocked ? blank.email : (saved.email ?? blank.email),
+        tcVersion: TERMS_VERSION,
+        signature: { dataUrl: '' },
+        initials: { dataUrl: '' },
+        consent: undefined,
+        tcAccepted: undefined,
+      }
+    : blank;
 
   const form = useForm<CreateApplicationInput>({
     resolver: zodResolver(createApplicationSchema),
     mode: 'onBlur',
-    defaultValues: {
-      loanType: products[0]?.type ?? LoanType.Payday,
-      amount: 5000,
-      termMonths: 1,
-      purpose: '',
-      purposeCategory: undefined,
-      firstName: '',
-      lastName: '',
-      idNumber: '',
-      dateOfBirth: '',
-      phone: '',
-      email: '',
-      address: {
-        label: 'Residential',
-        street: '',
-        suburb: '',
-        city: '',
-        region: '',
-        country: 'Namibia',
-      },
-      postalSameAsResidential: true,
-      // Left undefined so the optional postal address doesn't validate an empty
-      // object while it's hidden; it's populated only when the box is unticked.
-      postalAddress: undefined,
-      maritalStatus: '',
-      gender: undefined,
-      employmentType: EmploymentType.PermanentlyEmployed,
-      employer: '',
-      employerPhone: '',
-      employerAddress: '',
-      employeeNo: '',
-      occupation: '',
-      monthlyIncome: 0,
-      bankAccount: {
-        bankName: '',
-        accountNumber: '',
-        branchName: '',
-        branchCode: '',
-        accountHolderName: '',
-        accountType: 'Savings',
-      },
-      // Only the first reference is required; a second is optional (added on demand).
-      references: [{ name: '', phone: '' }],
-      // Undefined while hidden so the optional collateral object isn't validated
-      // for non-collateral loans; required-when-collateral is enforced in zod.
-      collateral: undefined,
-      tcVersion: TERMS_VERSION,
-      signature: { dataUrl: '' },
-      initials: { dataUrl: '' },
-      // consent & tcAccepted intentionally omitted — default unchecked so the gates are real.
-    },
+    defaultValues: initial,
   });
 
   const {
@@ -198,18 +297,25 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
   }, [isPayday, watchedTerm, setValue]);
   const estimate =
     watchedAmount >= 500
-      ? computeQuote(pricing, { amount: watchedAmount, termMonths: watchedTerm, type: watchedType })
+      ? quoteWithPricing(pricing, {
+          amount: watchedAmount,
+          termMonths: watchedTerm,
+          type: watchedType,
+        })
       : null;
 
   // Every step change starts the applicant at the top of the new step. Without
   // this the page keeps its scroll position, so pressing Continue at the bottom
   // of one step lands at the bottom of the next.
   useEffect(() => {
-    if (!mounted.current) {
-      mounted.current = true;
+    const view = `${step}:${result ? 'done' : 'form'}`;
+    const previous = shownView.current;
 
-      return;
-    }
+    shownView.current = view;
+
+    // Compared by value, not "skip the first run": development runs effects
+    // twice on mount, which would otherwise scroll a freshly opened page.
+    if (previous === null || previous === view) return;
 
     const card = cardRef.current;
 
@@ -220,9 +326,57 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
     card.querySelector<HTMLElement>('[data-step-heading]')?.focus({ preventScroll: true });
   }, [step, result]);
 
+  // The step the next autosave records (read from the watch subscription).
+  const stepRef = useRef(resumeStep);
+
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
+  const persist = (atStep: number): void => {
+    if (submitted.current) return;
+    setSaveState('saving');
+    saveDraft(token, form.getValues(), atStep)
+      .then((view) => {
+        if (submitted.current) return;
+        setSaveState('saved');
+        setSavedAt(view.updatedAt);
+      })
+      .catch(() => setSaveState('failed'));
+  };
+
+  // Save a couple of seconds after the client stops typing, so an abandoned
+  // application can be picked up later (on any device).
+  useEffect(() => {
+    const subscription = form.watch(() => {
+      if (submitted.current) return;
+
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => {
+        if (submitted.current) return;
+        setSaveState('saving');
+        saveDraft(token, form.getValues(), stepRef.current)
+          .then((view) => {
+            if (submitted.current) return;
+            setSaveState('saved');
+            setSavedAt(view.updatedAt);
+          })
+          .catch(() => setSaveState('failed'));
+      }, SAVE_DELAY_MS);
+    });
+
+    return () => {
+      subscription.unsubscribe();
+
+      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    };
+  }, [form, token]);
+
   const goTo = (target: number): void => {
     setStep(target);
     setFurthest((current) => Math.max(current, target));
+    // Moving between steps saves straight away, with the step to reopen on.
+    persist(target);
   };
 
   /** Bring the first field with an error into view and put the cursor in it. */
@@ -299,21 +453,24 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
     const seen = new Set<string>();
     const visit = (node: unknown): void => {
       if (!node || typeof node !== 'object') return;
-      const record = node as Record<string, unknown>;
+      const entries = Object.entries(node);
+      const message = entries.find(([key]) => key === 'message')?.[1];
 
-      if (typeof record.message === 'string' && !seen.has(record.message)) {
-        seen.add(record.message);
-        messages.push(record.message);
+      if (typeof message === 'string' && !seen.has(message)) {
+        seen.add(message);
+        messages.push(message);
       }
 
-      for (const key of Object.keys(record)) {
+      for (const [key, value] of entries) {
         if (key === 'message' || key === 'type' || key === 'ref') continue;
-        visit(record[key]);
+        visit(value);
       }
     };
 
-    for (const root of new Set(fieldsForStep.map((field) => field.split('.')[0] ?? field))) {
-      visit((errs as Record<string, unknown>)[root]);
+    const roots = new Set(fieldsForStep.map((field) => field.split('.')[0] ?? field));
+
+    for (const [root, value] of Object.entries(errs)) {
+      if (roots.has(root)) visit(value);
     }
 
     return messages;
@@ -394,8 +551,18 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
       return;
     }
 
+    submitted.current = true;
+
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+
     try {
-      const response = await submitApplication(tenant, values);
+      const response = await apiFetch<ApplicationResult>('/applications', {
+        method: 'POST',
+        body: values,
+        token,
+      });
+      const upload = (kind: DocumentKind, file: File): Promise<void> =>
+        uploadDocument(`/applications/${response.id}/documents`, { kind, file }, { token });
 
       // Best-effort: upload any chosen documents + collateral photos against the
       // new application.
@@ -403,12 +570,8 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
         (docs[slot.kind] ?? []).map((file) => ({ kind: slot.kind, file })),
       );
       const uploads = [
-        ...chosen.map(({ kind, file }) =>
-          uploadApplicationDocument(tenant, response.id, kind, file),
-        ),
-        ...collateralPhotos.map((file) =>
-          uploadApplicationDocument(tenant, response.id, DocumentKind.CollateralPhoto, file),
-        ),
+        ...chosen.map(({ kind, file }) => upload(kind, file)),
+        ...collateralPhotos.map((file) => upload(DocumentKind.CollateralPhoto, file)),
       ];
 
       if (uploads.length > 0) {
@@ -418,13 +581,15 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
           const { toast } = await import('sonner');
 
           toast.warning('Application submitted, but some documents failed to upload.', {
-            description: 'You can re-send them later — our team will follow up.',
+            description: 'Our team will follow up with you about the missing files.',
           });
         }
       }
 
       setResult(response);
     } catch (error) {
+      // Not submitted after all: keep saving the draft.
+      submitted.current = false;
       const { toast } = await import('sonner');
 
       if (error instanceof ApiError) {
@@ -443,17 +608,21 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
     const Icon = result.affordability === 'fail' ? XCircle : CheckCircle2;
     const tone =
       result.affordability === 'pass'
-        ? 'text-success'
+        ? 'text-emerald-600 dark:text-emerald-400'
         : result.affordability === 'fail'
           ? 'text-destructive'
-          : 'text-warning';
+          : 'text-amber-600 dark:text-amber-400';
 
     return (
-      <Card ref={cardRef} className="scroll-mt-32">
+      <Card ref={cardRef} className="scroll-mt-20">
         <CardContent className="space-y-6 py-12 text-center">
           <Icon className={cn('mx-auto size-14', tone)} />
           <div className="space-y-2">
-            <h2 className="text-2xl outline-none" tabIndex={-1} data-step-heading>
+            <h2
+              className="text-2xl font-semibold tracking-tight outline-none"
+              tabIndex={-1}
+              data-step-heading
+            >
               Application received
             </h2>
             <p className="mx-auto max-w-md text-muted-foreground">
@@ -480,8 +649,12 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               </div>
             </div>
           </div>
+          <p className="mx-auto max-w-md text-sm text-muted-foreground">
+            You can follow your application from your account. We will contact you if we need
+            anything else.
+          </p>
           <Button nativeButton={false} render={<Link href="/" />}>
-            Back to home
+            Back to my account
           </Button>
         </CardContent>
       </Card>
@@ -489,14 +662,53 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
   }
 
   return (
-    <Card ref={cardRef} className="scroll-mt-32" data-apply-form>
+    <Card ref={cardRef} className="scroll-mt-20" data-apply-form>
       <CardContent className="px-5 py-7 sm:px-10 sm:py-10">
+        {draft ? (
+          <div className="mb-7 flex flex-col gap-3 rounded-lg border border-primary/20 bg-primary/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+            <p>
+              <span className="font-medium">Welcome back.</span>{' '}
+              <span className="text-muted-foreground">
+                We kept your answers from {DAY_FORMAT.format(new Date(draft.updatedAt))}. Add your
+                documents and sign again before you submit.
+              </span>
+            </p>
+            <Button type="button" variant="ghost" size="sm" onClick={onStartOver}>
+              Start over
+            </Button>
+          </div>
+        ) : null}
+
         {/* Stepper */}
         <nav aria-label="Application progress">
-          <p className="text-sm text-muted-foreground">
-            Step {step + 1} of {STEPS.length}
-            <span className="font-medium text-foreground"> · {STEPS[step]}</span>
-          </p>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <p className="text-sm text-muted-foreground">
+              Step {step + 1} of {STEPS.length}
+              <span className="font-medium text-foreground"> · {STEPS[step]}</span>
+            </p>
+            <p
+              className={cn(
+                'flex items-center gap-1.5 text-xs text-muted-foreground',
+                saveState === 'failed' && 'text-destructive',
+              )}
+              aria-live="polite"
+            >
+              {saveState === 'saving' ? (
+                <>
+                  <Loader2 className="size-3 animate-spin" /> Saving…
+                </>
+              ) : saveState === 'saved' && savedAt ? (
+                <>
+                  <CheckCircle2 className="size-3 text-emerald-600 dark:text-emerald-400" />
+                  Saved {TIME_FORMAT.format(new Date(savedAt))}
+                </>
+              ) : saveState === 'failed' ? (
+                'Not saved. We’ll try again as you type.'
+              ) : (
+                'Your answers save as you go'
+              )}
+            </p>
+          </div>
           <ol className="mt-3 grid grid-cols-5 gap-1.5 sm:gap-3">
             {STEPS.map((label, index) => {
               const done = index < step;
@@ -556,7 +768,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <div className="space-y-6">
                 <div className="space-y-1">
                   <h2
-                    className="text-2xl tracking-tight outline-none"
+                    className="text-xl font-semibold tracking-tight outline-none sm:text-2xl"
                     tabIndex={-1}
                     data-step-heading
                   >
@@ -695,7 +907,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                   <div className="rounded-xl bg-muted p-5 text-sm">
                     <div className="flex items-center justify-between">
                       <span className="text-muted-foreground">Estimated total to repay</span>
-                      <span className="font-heading text-xl font-semibold">
+                      <span className="text-xl font-semibold tabular-nums">
                         {formatNad(estimate.totalCents)}
                       </span>
                     </div>
@@ -709,7 +921,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                 {isCollateral && (
                   <div className="space-y-5 rounded-xl border p-5">
                     <div className="space-y-1">
-                      <h3 className="font-heading text-lg font-medium">Collateral</h3>
+                      <h3 className="text-base font-semibold">Collateral</h3>
                       <p className="text-sm text-muted-foreground">
                         Tell us about the asset you are putting up as security, and add clear photos
                         of it.
@@ -786,7 +998,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <div className="space-y-6">
                 <div className="space-y-1">
                   <h2
-                    className="text-2xl tracking-tight outline-none"
+                    className="text-xl font-semibold tracking-tight outline-none sm:text-2xl"
                     tabIndex={-1}
                     data-step-heading
                   >
@@ -863,12 +1075,20 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                       {...register('phone')}
                     />
                   </FormField>
-                  <FormField label="Email" htmlFor="email" error={errors.email?.message}>
+                  <FormField
+                    label="Email"
+                    htmlFor="email"
+                    error={errors.email?.message}
+                    description={emailLocked ? 'The email you sign in with.' : undefined}
+                  >
                     <Input
                       id="email"
                       type="email"
                       inputMode="email"
                       autoComplete="email"
+                      readOnly={emailLocked}
+                      aria-readonly={emailLocked}
+                      className={cn(emailLocked && 'bg-muted text-muted-foreground')}
                       {...register('email')}
                     />
                   </FormField>
@@ -915,7 +1135,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                 </div>
 
                 <div className="space-y-1 border-t pt-6">
-                  <h3 className="font-heading text-lg font-medium">Where you live</h3>
+                  <h3 className="text-base font-semibold">Where you live</h3>
                   <p className="text-sm text-muted-foreground">Your current home address.</p>
                 </div>
                 <div className="grid gap-5 sm:grid-cols-2">
@@ -1052,7 +1272,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <div className="space-y-6">
                 <div className="space-y-1">
                   <h2
-                    className="text-2xl tracking-tight outline-none"
+                    className="text-xl font-semibold tracking-tight outline-none sm:text-2xl"
                     tabIndex={-1}
                     data-step-heading
                   >
@@ -1134,7 +1354,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                 </div>
 
                 <div className="space-y-1 pt-2">
-                  <h3 className="font-heading text-lg font-medium">Bank account</h3>
+                  <h3 className="text-base font-semibold">Bank account</h3>
                   <p className="text-sm text-muted-foreground">
                     Where we will pay out and collect.
                   </p>
@@ -1206,7 +1426,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <div className="space-y-6">
                 <div className="space-y-1">
                   <h2
-                    className="text-2xl tracking-tight outline-none"
+                    className="text-xl font-semibold tracking-tight outline-none sm:text-2xl"
                     tabIndex={-1}
                     data-step-heading
                   >
@@ -1219,7 +1439,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
                 </div>
 
                 <div className="space-y-4">
-                  <h3 className="font-heading text-lg font-medium">Someone we may contact</h3>
+                  <h3 className="text-base font-semibold">Someone we may contact</h3>
                   {fields.map((fieldItem, index) => (
                     <div key={fieldItem.id} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
                       <FormField
@@ -1275,7 +1495,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
 
                 <div className="space-y-3">
                   <div className="space-y-1">
-                    <h3 className="font-heading text-lg font-medium">Supporting documents</h3>
+                    <h3 className="text-base font-semibold">Supporting documents</h3>
                     <p className="text-sm text-muted-foreground">
                       PDF, JPG or PNG — add several files if a document comes in parts (e.g. one
                       statement per month, or the front and back of your ID). Your ID document is
@@ -1335,7 +1555,7 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <div className="space-y-6">
                 <div className="space-y-1">
                   <h2
-                    className="text-2xl tracking-tight outline-none"
+                    className="text-xl font-semibold tracking-tight outline-none sm:text-2xl"
                     tabIndex={-1}
                     data-step-heading
                   >
@@ -1469,14 +1689,17 @@ export const ApplyForm = ({ tenant, products }: ApplyFormProps) => {
               <Button type="button" variant="ghost" onClick={back} disabled={step === 0}>
                 <ChevronLeft /> Back
               </Button>
+              {/* Distinct keys: if React reused one <button> for both, it would
+                  turn into type="submit" while the click that pressed Continue is
+                  still being handled, and the browser would submit the form. */}
               {step < STEPS.length - 1 ? (
-                <Button type="button" onClick={next}>
+                <Button key="continue" type="button" onClick={next}>
                   <span className="sm:hidden">Continue</span>
                   <span className="hidden sm:inline">Continue to {STEPS[step + 1]}</span>
                   <ChevronRight />
                 </Button>
               ) : (
-                <Button type="submit" disabled={isSubmitting}>
+                <Button key="submit" type="submit" disabled={isSubmitting}>
                   {isSubmitting ? <Loader2 className="animate-spin" /> : null}
                   Submit application
                 </Button>

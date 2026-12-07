@@ -23,6 +23,7 @@ import { ReportsModule } from './reports/reports.module';
 import { AiModule } from './ai/ai.module';
 import { SitesModule } from './sites/sites.module';
 import { PlatformModule } from './platform/platform.module';
+import { PortalModule } from './portal/portal.module';
 
 @Module({
   imports: [
@@ -52,6 +53,7 @@ import { PlatformModule } from './platform/platform.module';
     AiModule,
     SitesModule,
     PlatformModule,
+    PortalModule,
   ],
 })
 export class AppModule {}

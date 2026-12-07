@@ -54,15 +54,24 @@ export class ApplicationsController {
     private readonly tenants: TenantsService,
   ) {}
 
-  /** Public apply endpoint — the tenant comes from the x-tenant header. */
+  /**
+   * A client applies from their portal or the mobile app. Applying needs an
+   * account (ADR 0012): the lender is the session's, never a header, and the
+   * application belongs to the login that made it.
+   */
   @Post()
   @HttpCode(HttpStatus.CREATED)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.Borrower)
   async create(
+    @CurrentUser() user: SessionUser,
     @Body(new ZodValidationPipe(createApplicationSchema)) body: CreateApplicationInput,
-    @Headers('x-tenant') tenantSlug?: string,
   ): Promise<ApplicationResultDto> {
-    const tenant = await this.tenants.resolveForPublicRequest(tenantSlug);
-    const application = await this.applications.create(tenant.id, body);
+    await this.tenants.assertActive(requireTenantId(user));
+    const application = await this.applications.create(requireTenantId(user), body, user.id);
+
+    // Submitted: the saved draft has done its job.
+    await this.applications.discardDraft(user.id);
 
     return {
       id: application.id,

@@ -283,7 +283,9 @@ pnpm dev            # api :4000, web :3000, dashboard :3001
 `*.localhost` resolves to the local machine in current browsers with no hosts-file entry.
 `apps/api/.env` needs `PLATFORM_ROOT_DOMAIN="localhost"` and
 `SITE_URL_TEMPLATE="http://{slug}.localhost:3000"` (both are in `.env.example`). To sign in as
-a client, request a code for a seeded borrower's email; the code is printed in the API log.
+a client, request a code for any email on a lender's sign-in page (a seeded borrower's
+email opens their loans, any other address creates a new client); the code is printed in
+the API log.
 
 ## Known gaps
 

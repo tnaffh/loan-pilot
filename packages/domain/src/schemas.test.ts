@@ -1,4 +1,9 @@
-import { createApplicationSchema, createBorrowerSchema, updateBorrowerSchema } from './schemas';
+import {
+  createApplicationSchema,
+  createBorrowerSchema,
+  parseApplicationDraft,
+  updateBorrowerSchema,
+} from './schemas';
 import { TERMS_VERSION } from './terms';
 
 describe('borrower email validation', () => {
@@ -89,5 +94,34 @@ describe('createApplicationSchema — collateral', () => {
 
   it('keeps the collateral field reachable via innerType().shape (single superRefine)', () => {
     expect('collateral' in createApplicationSchema.innerType().shape).toBe(true);
+  });
+});
+
+describe('parseApplicationDraft', () => {
+  it('keeps what validates and drops only the fields that do not', () => {
+    const draft = parseApplicationDraft({
+      loanType: 'business',
+      amount: '12000',
+      firstName: 'Ndapewa',
+      idNumber: '8805',
+      email: 'not-an-email',
+      address: { street: '12 Robert Mugabe Ave', city: '' },
+      references: [{ name: 'Anna', phone: '081' }],
+      somethingUnknown: true,
+    });
+
+    expect(draft.loanType).toBe('business');
+    expect(draft.amount).toBe(12000);
+    expect(draft.firstName).toBe('Ndapewa');
+    expect(draft.idNumber).toBeUndefined();
+    expect(draft.email).toBeUndefined();
+    expect(draft.address?.street).toBe('12 Robert Mugabe Ave');
+    expect(draft.references?.[0]?.name).toBe('Anna');
+    expect(draft).not.toHaveProperty('somethingUnknown');
+  });
+
+  it('turns rubbish into an empty draft rather than throwing', () => {
+    expect(parseApplicationDraft(null)).toEqual({});
+    expect(parseApplicationDraft('x')).toEqual({});
   });
 });

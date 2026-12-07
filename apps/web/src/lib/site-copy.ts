@@ -11,7 +11,7 @@ export interface SiteProduct {
   type: LoanType;
   title: string;
   blurb: string;
-  /** One short line for tight spaces, e.g. the apply form's loan-type picker. */
+  /** One short line for tight spaces, e.g. a product card's footer. */
   note: string;
   term: string;
   collateral: string;
@@ -49,7 +49,7 @@ const ALL_PRODUCTS: readonly SiteProduct[] = [
 export const HOW_IT_WORKS = [
   {
     title: 'Apply online',
-    body: 'Tell us how much you need and a few details about you. It takes about five minutes.',
+    body: 'Create your account with your email, then tell us how much you need and a few details about you. It takes about five minutes.',
   },
   {
     title: 'Affordability check',

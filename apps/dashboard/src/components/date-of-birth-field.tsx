@@ -1,6 +1,14 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
 const MONTHS = [
@@ -47,9 +55,6 @@ const isoFromParts = ({ day, month, year }: Parts): string =>
 
 const digits = (value: string, max: number): string => value.replace(/\D/g, '').slice(0, max);
 
-const CONTROL_CLASS =
-  'h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive md:text-sm';
-
 interface DateOfBirthFieldProps {
   /** Id of the first control (day), so a `<label htmlFor>` lands on it. */
   id?: string;
@@ -62,13 +67,11 @@ interface DateOfBirthFieldProps {
 }
 
 /**
- * Date of birth as three plain fields — day, month, year — instead of a
- * calendar: nobody should page back forty years of months to find their
- * birthday. Day and year open the numeric keyboard on phones, the month is a
- * native select with names, and browsers can autofill all three. It reads and
- * writes an ISO `YYYY-MM-DD` string and reports '' until all parts are present.
- *
- * Self-contained (no app imports beyond `cn`) so it can be copied between apps.
+ * Date of birth as three fields — day, month, year — instead of a calendar:
+ * nobody should page back forty years of months to find their birthday. Day
+ * and year are shadcn inputs that open the numeric keyboard on phones; the
+ * month is a shadcn select with the month names. Reads and writes an ISO
+ * `YYYY-MM-DD` string and reports '' until all three parts are present.
  */
 export const DateOfBirthField = ({
   id,
@@ -82,7 +85,10 @@ export const DateOfBirthField = ({
   const baseId = id ?? fallbackId;
   const [parts, setParts] = useState<Parts>(() => partsFromIso(value));
   const [seenValue, setSeenValue] = useState(value);
-  const monthRef = useRef<HTMLSelectElement>(null);
+  // While the month list is open, focus is in its popup (outside this group);
+  // that is not the person leaving the field.
+  const [monthOpen, setMonthOpen] = useState(false);
+  const monthRef = useRef<HTMLButtonElement>(null);
   const yearRef = useRef<HTMLInputElement>(null);
 
   // Adopt a value set from outside (e.g. prefilled from an ID number) without
@@ -121,15 +127,14 @@ export const DateOfBirthField = ({
       aria-label="Date of birth"
       onBlur={(event) => {
         // Only when focus leaves the whole group, not between its parts.
-        if (!event.currentTarget.contains(event.relatedTarget)) {
+        if (!monthOpen && !event.currentTarget.contains(event.relatedTarget)) {
           onBlur?.();
         }
       }}
     >
       <div className="space-y-1">
-        <input
+        <Input
           id={baseId}
-          className={CONTROL_CLASS}
           inputMode="numeric"
           autoComplete="bday-day"
           placeholder="DD"
@@ -142,36 +147,44 @@ export const DateOfBirthField = ({
         <span className="block text-[11px] text-muted-foreground">Day</span>
       </div>
       <div className="space-y-1">
-        <select
-          ref={monthRef}
-          id={`${baseId}-month`}
-          className={cn(CONTROL_CLASS, !parts.month && 'text-muted-foreground')}
-          autoComplete="bday-month"
-          aria-label="Month"
-          aria-invalid={invalid || undefined}
-          value={parts.month}
-          onChange={(event) => {
-            update({ ...parts, month: event.target.value });
+        <Select
+          value={parts.month || null}
+          open={monthOpen}
+          onOpenChange={setMonthOpen}
+          onValueChange={(month) => {
+            update({ ...parts, month: month ?? '' });
 
-            if (event.target.value && parts.year.length < 4) {
-              yearRef.current?.focus();
+            if (month && parts.year.length < 4) {
+              // After the popup has closed and handed focus back.
+              window.setTimeout(() => yearRef.current?.focus(), 0);
             }
           }}
         >
-          <option value="">Month</option>
-          {MONTHS.map((name, index) => (
-            <option key={name} value={String(index + 1)}>
-              {name}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            ref={monthRef}
+            id={`${baseId}-month`}
+            aria-label="Month"
+            aria-invalid={invalid || undefined}
+            className="w-full"
+          >
+            <SelectValue placeholder="Month">
+              {(month: string | null) => (month ? MONTHS[Number(month) - 1] : 'Month')}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {MONTHS.map((name, index) => (
+              <SelectItem key={name} value={String(index + 1)}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <span className="block text-[11px] text-muted-foreground">Month</span>
       </div>
       <div className="space-y-1">
-        <input
+        <Input
           ref={yearRef}
           id={`${baseId}-year`}
-          className={CONTROL_CLASS}
           inputMode="numeric"
           autoComplete="bday-year"
           placeholder="YYYY"

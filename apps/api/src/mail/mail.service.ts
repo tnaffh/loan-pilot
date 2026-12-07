@@ -57,6 +57,27 @@ export class MailService {
     );
   }
 
+  /**
+   * A code sent to the contact already on file for an account, when someone
+   * signing up says they are that person. Worded so the real owner who did not
+   * ask for it knows to ignore it.
+   */
+  async sendClaimCode(email: string, lenderName: string, code: string): Promise<void> {
+    if (!this.client) {
+      this.logger.log(`Account confirmation code for ${email}: ${code}`);
+    }
+
+    await this.send(
+      email,
+      `${code} is your code to confirm it's you`,
+      this.codeTemplate(lenderName, code, {
+        heading: 'Confirm it’s you',
+        body: `Someone signing in to ${lenderName.replace(/[<>&"]/g, '')} says this account is theirs. If that was you, enter this code to connect the new sign-in to your account.`,
+        note: 'It expires in 5 minutes. If this wasn’t you, ignore this email: nothing changes without the code.',
+      }),
+    );
+  }
+
   async sendPasswordReset(email: string, name: string, resetUrl: string): Promise<void> {
     await this.send(
       email,
@@ -160,7 +181,15 @@ export class MailService {
     }
   }
 
-  private codeTemplate(lenderName: string, code: string): string {
+  private codeTemplate(
+    lenderName: string,
+    code: string,
+    copy: { heading: string; body: string; note: string } = {
+      heading: 'Your sign-in code',
+      body: 'Enter this code to sign in.',
+      note: 'It expires in 5 minutes. Never share it with anyone. If you did not ask for it, you can ignore this email.',
+    },
+  ): string {
     const safeName = lenderName.replace(/[<>&"]/g, '');
 
     return `<!doctype html>
@@ -172,10 +201,10 @@ export class MailService {
                style="background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #ececec;">
           <tr><td style="padding:28px;">
             <p style="margin:0 0 6px;font-size:13px;color:#8a9099;">${safeName}</p>
-            <h1 style="margin:0 0 12px;font-size:20px;">Your sign-in code</h1>
-            <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#3a3f45;">Enter this code to open your client portal.</p>
+            <h1 style="margin:0 0 12px;font-size:20px;">${copy.heading}</h1>
+            <p style="margin:0 0 20px;font-size:15px;line-height:1.5;color:#3a3f45;">${copy.body}</p>
             <p style="margin:0;font-size:32px;font-weight:700;letter-spacing:8px;">${code}</p>
-            <p style="margin:24px 0 0;font-size:12px;color:#8a9099;">It expires in 5 minutes. Never share it with anyone. If you did not ask for it, you can ignore this email.</p>
+            <p style="margin:24px 0 0;font-size:12px;color:#8a9099;">${copy.note}</p>
           </td></tr>
         </table>
       </td></tr>

@@ -56,7 +56,8 @@ in [`deploy/README.md`](../deploy/README.md).
 | --- | --- | --- |
 | `User` | A login: platform operator (`tenantId` null), lender staff, or a client | `email` unique platform-wide (staff); `(tenantId, phone)` unique (client SMS sign-in); `borrowerId` unique links a client login to its borrower |
 | `AuthAccount` | An external identity attached to a user | `google` + Google subject for staff; `email` + `<tenantId>:<address>` for client email sign-in ([ADR 0008](adr/0008-passwordless-borrower-identity.md)); `(provider, providerAccountId)` unique |
-| `PhoneOtp` | One issued sign-in code, SMS or email | Exactly one of `phone` / `email` is set; only a peppered hash of the code is stored; rows are also the rate-limit log. Safe to prune rows older than a day |
+| `PhoneOtp` | One issued code, SMS or email: sign-in, or confirming an existing account is yours | Exactly one of `phone` / `email` is set; `tenantId` is null for a staff code requested from the plain sign-in page (deleting a tenant cascades, so a lender's code can never become a staff code); only a peppered hash of the code is stored; rows are also the rate-limit log. Safe to prune rows older than a day |
+| `ClientProfile` | What a new client said about themselves at sign-up, before the lender has a borrower record | One per login; `(tenantId, idNumber)` unique; `phoneKey` is unverified and never becomes a sign-in identity. Prefills applications and catches a second sign-up by the same person ([ADR 0012](adr/0012-one-sign-in-and-client-self-registration.md)) |
 
 ### Lending
 
@@ -65,7 +66,8 @@ in [`deploy/README.md`](../deploy/README.md).
 | `Borrower` | A client of one lender | `(tenantId, idNumber)` unique; `phoneKey` is the E.164 form used to match sign-ins |
 | `BorrowerAddress`, `BorrowerBankAccount` | Address / bank account history | At most one active row per borrower, enforced by a partial unique index (below) |
 | `BorrowerReference` | Personal references, copied from the application at approval | |
-| `LoanApplication` | A submitted application (public form, mobile app or staff-captured) | Carries its quote and affordability result; approval creates or links the borrower and the loan |
+| `ApplicationDraft` | A client's unfinished application, saved as they type | One per login; `data` is the form's answers without signatures, consents or files; deleted on submit ([ADR 0012](adr/0012-one-sign-in-and-client-self-registration.md)) |
+| `LoanApplication` | A submitted application (client portal, mobile app or staff-captured) | Carries its quote and affordability result; `userId` is the client login that applied (null for staff-captured and older ones); approval creates or links the borrower and the loan, and links that login |
 | `ApplicationReference` | References on an application | |
 | `Loan` | A loan and its current position (balance, status, next due date, calculation method) | Origination inputs are kept so a loan can be re-derived when its method changes |
 | `RepaymentScheduleItem` | One instalment | `(loanId, number)` unique |
@@ -161,6 +163,8 @@ Rules that have each been learned the hard way:
 | `20261013083948_ai_review`, `20261027152905_ai_review_options` | AI review |
 | `20261117145839_loan_interest_methods` | Per-loan calculation methods, renewals |
 | `20261130140000_tenant_sites` | `Tenant.customDomain`, `siteTemplate`, `siteContent`; email sign-in codes |
+| `20261207143033_client_accounts` | `ClientProfile`; `LoanApplication.userId`; `PhoneOtp.tenantId` nullable |
+| `20261207144944_application_drafts` | `ApplicationDraft` |
 
 ## Seed data (development)
 
@@ -175,9 +179,10 @@ user has the password `password123`:
 | `staff@raccoons.na` | Lender staff (RFS) |
 | `helena@email.na` | Client (RFS) |
 
-Clients can also sign in with a code: use a seeded borrower's email (for example
-`helena.k@email.na`) at `http://localhost:3001/login?tenant=rfs`; without a mail key the code
-is written to the API log.
+Anyone can sign in with a code at `http://localhost:3001/login?tenant=rfs` (or another
+lender's slug): a seeded borrower's email (for example `helena.k@email.na`) opens their
+loans, and any other address creates a new client. Without a mail key the code is written to
+the API log.
 
 ## Backups and restore
 

@@ -810,3 +810,112 @@ export const attachProfileDocumentsSchema = z.object({
   documentIds: z.array(z.string().min(1)).min(1, 'Choose at least one document').max(20),
 });
 export type AttachProfileDocumentsInput = z.infer<typeof attachProfileDocumentsSchema>;
+
+// ── Client portal ────────────────────────────────────────────────────────────
+
+/**
+ * The details a new client gives when their account is created, before they
+ * apply. Used to prefill the application and to find an account that already
+ * exists for the same person (ID number or phone).
+ */
+export const clientProfileSchema = z.object({
+  firstName: z.string().trim().min(1, 'Enter your first name').max(80),
+  lastName: z.string().trim().min(1, 'Enter your surname').max(80),
+  idNumber: z
+    .string()
+    .trim()
+    .min(1, 'Enter your ID or passport number')
+    .refine(isPlausibleId, 'Enter a valid Namibian ID or passport number'),
+  dateOfBirth: z.string().refine(isAdult, 'You must be at least 18, and the date must be real'),
+  phone: z
+    .string()
+    .trim()
+    .min(6, 'Enter your phone number')
+    .refine(isPlausiblePhone, 'Enter a valid phone number'),
+});
+export type ClientProfileInput = z.infer<typeof clientProfileSchema>;
+
+/** Prove you own an existing account by a code sent to the contact on file. */
+export const claimRequestSchema = z.object({
+  idNumber: z.string().trim().min(1),
+  phone: z.string().trim().min(1),
+  channel: z.enum(['email', 'phone']),
+});
+export type ClaimRequestInput = z.infer<typeof claimRequestSchema>;
+
+export const claimVerifySchema = claimRequestSchema.extend({
+  code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+});
+export type ClaimVerifyInput = z.infer<typeof claimVerifySchema>;
+
+/** Switch the session to another account the signed-in person owns. */
+export const switchAccountSchema = z
+  .object({ userId: z.string().min(1).optional(), tenantSlug: z.string().min(1).optional() })
+  .refine((value) => Boolean(value.userId) !== Boolean(value.tenantSlug), {
+    message: 'Choose one account',
+  });
+export type SwitchAccountInput = z.infer<typeof switchAccountSchema>;
+
+/** Keys never kept in a draft: signatures, consents and the terms version are given afresh. */
+export const DRAFT_EXCLUDED_KEYS = [
+  'signature',
+  'initials',
+  'consent',
+  'tcAccepted',
+  'tcVersion',
+] as const;
+
+/** Largest draft accepted, as JSON characters: a form's worth of text, never files. */
+export const MAX_DRAFT_SIZE = 50_000;
+
+/**
+ * An unfinished application, saved as the client types. Deliberately loose: a
+ * draft is incomplete by definition, and the full `createApplicationSchema`
+ * applies when it is submitted.
+ */
+export const applicationDraftSchema = z.object({
+  data: z
+    .record(z.unknown())
+    .refine((data) => JSON.stringify(data).length <= MAX_DRAFT_SIZE, 'This draft is too large'),
+  step: z.number().int().min(0).max(4),
+});
+export type ApplicationDraftInput = z.infer<typeof applicationDraftSchema>;
+
+/**
+ * The application schema with every field optional and forgiving: a field that
+ * does not validate (half-typed, or from an older form) is dropped on its own
+ * instead of failing the whole draft. Objects and lists are made lenient
+ * field by field.
+ */
+const lenient = (schema: z.ZodTypeAny): z.ZodTypeAny => {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
+    return lenient(schema.unwrap());
+  }
+
+  if (schema instanceof z.ZodObject) {
+    const shape: Record<string, z.ZodTypeAny> = schema.shape;
+
+    return z
+      .object(
+        Object.fromEntries(Object.entries(shape).map(([key, value]) => [key, lenient(value)])),
+      )
+      .optional()
+      .catch(undefined);
+  }
+
+  if (schema instanceof z.ZodArray) {
+    return z.array(lenient(schema.element)).optional().catch(undefined);
+  }
+
+  return schema.optional().catch(undefined);
+};
+
+const applicationDraftValuesSchema = lenient(createApplicationSchema.innerType());
+
+/** The usable part of a saved draft, ready to prefill the application form. */
+export const parseApplicationDraft = (data: unknown): Partial<CreateApplicationInput> => {
+  const parsed: Partial<CreateApplicationInput> | undefined =
+    applicationDraftValuesSchema.parse(data);
+
+  return parsed ?? {};
+};

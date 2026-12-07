@@ -134,7 +134,17 @@ export class ApplicationsService {
    * dashboard capture — both submit the same shape, including the inline
    * signature data-URL and terms acceptance.
    */
-  async create(tenantId: string, input: CreateApplicationInput): Promise<LoanApplication> {
+  /** Remove a client's saved, unfinished application (after they submit it). */
+  async discardDraft(userId: string): Promise<void> {
+    await this.prisma.applicationDraft.deleteMany({ where: { userId } });
+  }
+
+  /** `userId` is the client login applying; omitted for staff-captured applications. */
+  async create(
+    tenantId: string,
+    input: CreateApplicationInput,
+    userId?: string,
+  ): Promise<LoanApplication> {
     const principalCents = toCents(input.amount);
     const monthlyIncomeCents = toCents(input.monthlyIncome);
 
@@ -163,6 +173,7 @@ export class ApplicationsService {
 
     const data: Prisma.LoanApplicationCreateInput = {
       tenant: { connect: { id: tenantId } },
+      ...(userId ? { user: { connect: { id: userId } } } : {}),
       firstName: input.firstName,
       lastName: input.lastName,
       idNumber: input.idNumber,
@@ -280,7 +291,7 @@ export class ApplicationsService {
         accounts: { where: { provider: BORROWER_EMAIL_PROVIDER } },
       },
     });
-    const matchers: Prisma.LoanApplicationWhereInput[] = [];
+    const matchers: Prisma.LoanApplicationWhereInput[] = [{ userId }];
 
     if (account?.phone) matchers.push({ phoneKey: account.phone });
 
@@ -291,10 +302,6 @@ export class ApplicationsService {
     }
 
     if (account?.borrower?.idNumber) matchers.push({ idNumber: account.borrower.idNumber });
-
-    if (matchers.length === 0) {
-      return [];
-    }
 
     return this.prisma.loanApplication.findMany({
       where: { tenantId, OR: matchers },

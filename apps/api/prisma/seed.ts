@@ -143,6 +143,8 @@ const main = async (): Promise<void> => {
   await prisma.borrowerReference.deleteMany();
   await prisma.document.deleteMany();
   await prisma.loanApplication.deleteMany();
+  await prisma.applicationDraft.deleteMany();
+  await prisma.clientProfile.deleteMany();
   await prisma.phoneOtp.deleteMany();
   await prisma.payment.deleteMany();
   await prisma.loanRenewal.deleteMany();

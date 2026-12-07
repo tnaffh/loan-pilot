@@ -121,7 +121,7 @@ export const RfsHomePage = ({ tenant }: { tenant: string }) => {
               {
                 icon: FileCheck,
                 title: 'Apply in 5 minutes',
-                body: 'Tell us about you and the loan you need. No paperwork queues.',
+                body: 'Sign in with your email, then tell us about you and the loan you need. No paperwork queues.',
               },
               {
                 icon: ShieldCheck,

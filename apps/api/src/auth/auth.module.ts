@@ -7,6 +7,7 @@ import { SmsModule } from '../sms/sms.module';
 import { TenantsModule } from '../tenants/tenants.module';
 import { AuthService } from './auth.service';
 import { OtpService } from './otp.service';
+import { IdentityService } from './identity.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy, JWT_DEFAULT_SECRET } from './jwt.strategy';
 import { GoogleStrategy } from './google.strategy';
@@ -35,8 +36,15 @@ const googleStrategyProvider: Provider = {
       }),
     }),
   ],
-  providers: [AuthService, OtpService, JwtStrategy, GoogleAuthGuard, googleStrategyProvider],
+  providers: [
+    AuthService,
+    OtpService,
+    IdentityService,
+    JwtStrategy,
+    GoogleAuthGuard,
+    googleStrategyProvider,
+  ],
   controllers: [AuthController],
-  exports: [AuthService],
+  exports: [AuthService, OtpService, IdentityService],
 })
 export class AuthModule {}

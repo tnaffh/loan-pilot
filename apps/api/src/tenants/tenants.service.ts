@@ -57,4 +57,16 @@ export class TenantsService {
 
     return tenant;
   }
+
+  /** Refuse work for a suspended lender (sessions are also ended by the JWT strategy). */
+  async assertActive(tenantId: string): Promise<void> {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { status: true },
+    });
+
+    if (!tenant || tenant.status === TenantStatus.Suspended) {
+      throw new ForbiddenException('This lender is not available right now');
+    }
+  }
 }
